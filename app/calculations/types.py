@@ -11,6 +11,13 @@ class CalculationType(str, Enum):
     SUB = "Sub"
     MULTIPLY = "Multiply"
     DIVIDE = "Divide"
+    # Added for the final project.
+    POWER = "Power"
+    MODULUS = "Modulus"
+
+
+# Types whose second operand ``b`` must never be zero.
+ZERO_DIVISOR_TYPES = (CalculationType.DIVIDE, CalculationType.MODULUS)
 
 
 class CalculationError(ValueError):

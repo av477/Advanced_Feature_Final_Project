@@ -64,6 +64,8 @@
                             <option value="Sub">Sub (a − b)</option>
                             <option value="Multiply">Multiply (a × b)</option>
                             <option value="Divide">Divide (a ÷ b)</option>
+                            <option value="Power">Power (a ^ b)</option>
+                            <option value="Modulus">Modulus (a mod b)</option>
                         </select>
                     </div>
                     <button id="add-button" type="submit">Add</button>
@@ -128,8 +130,10 @@
 
 {% block script %}
 <script>
-    const OPERATIONS = ["Add", "Sub", "Multiply", "Divide"];
-    const SYMBOLS = { Add: "+", Sub: "−", Multiply: "×", Divide: "÷" };
+    const OPERATIONS = ["Add", "Sub", "Multiply", "Divide", "Power", "Modulus"];
+    const SYMBOLS = {
+        Add: "+", Sub: "−", Multiply: "×", Divide: "÷", Power: "^", Modulus: "mod",
+    };
     // A plain decimal number, optionally with an exponent: 10, -2.5, .5, 1e3.
     const NUMBER_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
 
@@ -196,6 +200,18 @@
         if (b === null) return null;
         if (type === "Divide" && b === 0) {
             invalid(bInput, "Cannot divide by zero");
+            return null;
+        }
+        if (type === "Modulus" && b === 0) {
+            invalid(bInput, "Cannot take the modulus by zero");
+            return null;
+        }
+        if (type === "Power" && a === 0 && b < 0) {
+            invalid(bInput, "Cannot raise 0 to a negative power");
+            return null;
+        }
+        if (type === "Power" && a < 0 && !Number.isInteger(b)) {
+            invalid(bInput, "A negative number can only be raised to a whole-number power");
             return null;
         }
         return { a, b };

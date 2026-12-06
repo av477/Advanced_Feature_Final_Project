@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, FiniteFloat, field_validator, model_validator
 
-from app.calculations.types import CalculationType
+from app.calculations.types import ZERO_DIVISOR_TYPES, CalculationType
 
 
 class CalculationBase(BaseModel):
@@ -29,8 +29,13 @@ class CalculationBase(BaseModel):
 
     @model_validator(mode="after")
     def check_divisor(self) -> "CalculationBase":
-        if self.type is CalculationType.DIVIDE and self.b == 0:
-            raise ValueError("b must not be zero for Divide")
+        """b is the divisor for Divide and Modulus, so it can't be zero.
+
+        (Power's rules, such as 0 to a negative power, depend on both numbers
+        and are checked by the model when the result is computed.)
+        """
+        if self.type in ZERO_DIVISOR_TYPES and self.b == 0:
+            raise ValueError(f"b must not be zero for {self.type.value}")
         return self
 
 
