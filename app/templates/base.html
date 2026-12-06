@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}{% endblock %}</title>
+    <style>
+        :root {
+            --bg: #f4f6fa;
+            --card: #ffffff;
+            --text: #1d2433;
+            --muted: #5b6475;
+            --border: #cfd5e1;
+            --accent: #2f5bd3;
+            --ok-bg: #e8f5ec;
+            --ok-text: #1f6b3a;
+            --err-bg: #fdecec;
+            --err-text: #a12828;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            padding: 16px;
+            background: var(--bg);
+            color: var(--text);
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        }
+        main {
+            width: 100%;
+            max-width: 380px;
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 24px;
+        }
+        /* Pages with a table (My calculations) need more room. */
+        main.wide { max-width: 760px; }
+        nav { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 16px; font-size: 0.9rem; }
+        nav a { color: var(--accent); text-decoration: none; }
+        nav a[aria-current="page"] { font-weight: 700; color: var(--text); }
+        h1 { margin: 0 0 4px; font-size: 1.5rem; }
+        p.hint { margin: 0 0 20px; color: var(--muted); font-size: 0.9rem; }
+        label { display: block; margin: 12px 0 4px; font-weight: 600; font-size: 0.9rem; }
+        input, select, button {
+            width: 100%;
+            padding: 10px;
+            font: inherit;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+        input[aria-invalid="true"] { border-color: var(--err-text); }
+        button {
+            margin-top: 20px;
+            background: var(--accent);
+            border-color: var(--accent);
+            color: #fff;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        button:disabled { opacity: 0.6; cursor: wait; }
+        /* Message boxes: #result on the calculator, .status on the other pages. */
+        .status, #result {
+            margin-top: 16px;
+            padding: 12px;
+            border-radius: 8px;
+            font-weight: 600;
+            min-height: 1.5em;
+        }
+        .status:empty, #result:empty { display: none; }
+        .ok { background: var(--ok-bg); color: var(--ok-text); }
+        .error { background: var(--err-bg); color: var(--err-text); }
+        .switch { margin: 16px 0 0; font-size: 0.9rem; color: var(--muted); }
+        .switch a { color: var(--accent); }
+        /* "Logged in as ..." bar, filled from GET /users/me with the stored JWT. */
+        #account {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 16px;
+            padding: 8px 12px;
+            border-radius: 8px;
+            background: var(--ok-bg);
+            color: var(--ok-text);
+            font-size: 0.85rem;
+            font-weight: 600;
+        }
+        #account[hidden] { display: none; }
+        #account span { overflow-wrap: anywhere; }
+        #logout-button {
+            width: auto;
+            white-space: nowrap;
+            margin: 0;
+            padding: 4px 10px;
+            font-size: 0.85rem;
+            background: transparent;
+            border-color: var(--ok-text);
+            color: var(--ok-text);
+        }
+    </style>
+</head>
+<body>
+<main class="{% block main_class %}{% endblock %}">
+    <nav>
+        <a href="/" {% if page == "calculator" %}aria-current="page"{% endif %}>Calculator</a>
+        <a href="/my-calculations" {% if page == "calculations" %}aria-current="page"{% endif %}>My calculations</a>
+        <a href="/register" {% if page == "register" %}aria-current="page"{% endif %}>Register</a>
+        <a href="/login" {% if page == "login" %}aria-current="page"{% endif %}>Log in</a>
+    </nav>
+    <div id="account" hidden>
+        <span id="account-name"></span>
+        <button id="logout-button" type="button">Log out</button>
+    </div>
+    {% block content %}{% endblock %}
+</main>
+
+<script>
+    // Shared helpers for the pages.
+    const TOKEN_KEY = "access_token";
+
+    function show(output, text, kind) {
+        output.textContent = text;
+        output.className = "status " + kind;
+    }
+
+    // FastAPI returns either {"detail": "message"} or, for validation errors,
+    // {"detail": [{"msg": "Value error, message"}, ...]}.
+    function errorMessage(body) {
+        const detail = body && body.detail;
+        if (Array.isArray(detail) && detail.length) {
+            return detail[0].msg.replace(/^Value error, /, "");
+        }
+        return typeof detail === "string" ? detail : "Something went wrong";
+    }
+
+    // Keep the JWT for later requests (Authorization: Bearer <token>).
+    // Storage can be blocked (private windows), so failures are ignored.
+    function saveToken(token) {
+        try { localStorage.setItem(TOKEN_KEY, token); } catch (err) { /* ignore */ }
+    }
+
+    function clearToken() {
+        try { localStorage.removeItem(TOKEN_KEY); } catch (err) { /* ignore */ }
+    }
+
+    async function postJson(url, data) {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(data),
+        });
+        let body = null;
+        try { body = await response.json(); } catch (err) { /* empty body */ }
+        return { response, body };
+    }
+
+    function getToken() {
+        try { return localStorage.getItem(TOKEN_KEY); } catch (err) { return null; }
+    }
+
+    // Authenticated request: send the stored JWT as a Bearer token.
+    function authFetch(url, options = {}) {
+        const headers = { ...(options.headers || {}), Authorization: `Bearer ${getToken()}` };
+        return fetch(url, { ...options, headers });
+    }
+
+    const account = document.getElementById("account");
+    const accountName = document.getElementById("account-name");
+
+    // Ask the protected GET /users/me route who the stored token belongs to.
+    // 200 -> show "Logged in as ..."; 401 (expired or invalid token) -> forget it.
+    async function refreshAccount() {
+        if (!getToken()) {
+            account.hidden = true;
+            return null;
+        }
+        try {
+            const response = await authFetch("/users/me");
+            if (response.ok) {
+                const user = await response.json();
+                accountName.textContent = `Logged in as ${user.username} (${user.email})`;
+                account.hidden = false;
+                return user;
+            }
+            if (response.status === 401) {
+                clearToken();
+            }
+        } catch (err) { /* server unreachable: just hide the bar */ }
+        account.hidden = true;
+        return null;
+    }
+
+    document.getElementById("logout-button").addEventListener("click", () => {
+        clearToken();
+        account.hidden = true;
+        accountName.textContent = "";
+        // Lets a page react, e.g. My calculations hides the user's data.
+        document.dispatchEvent(new Event("logged-out"));
+    });
+
+    refreshAccount();
+</script>
+{% block script %}{% endblock %}
+</body>
+</html>

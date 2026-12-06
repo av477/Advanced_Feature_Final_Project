@@ -1,0 +1,440 @@
+{% extends "base.html" %}
+{% set page = "calculations" %}
+{% block title %}My calculations{% endblock %}
+{% block main_class %}wide{% endblock %}
+
+{% block content %}
+    <style>
+        .row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 12px; align-items: end; }
+        .row button { margin-top: 0; width: auto; padding: 10px 16px; }
+        @media (max-width: 600px) {
+            .row { grid-template-columns: 1fr; }
+            .row button { width: 100%; }
+        }
+        section { margin-top: 24px; }
+        h2 { margin: 0 0 8px; font-size: 1.1rem; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+        th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+        th { color: var(--muted); font-weight: 600; font-size: 0.85rem; }
+        td.actions { white-space: nowrap; text-align: right; }
+        td.actions button {
+            width: auto; margin: 0 0 0 4px; padding: 4px 10px; font-size: 0.85rem;
+            background: transparent; color: var(--accent);
+        }
+        td.actions button.delete-button { color: var(--err-text); border-color: var(--err-text); }
+        .panel { padding: 16px; border: 1px solid var(--border); border-radius: 8px; }
+        .panel[hidden], #app[hidden], #login-required[hidden], #empty[hidden] { display: none; }
+        dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+        dt { color: var(--muted); font-weight: 600; font-size: 0.9rem; }
+        dd { margin: 0; overflow-wrap: anywhere; }
+        .buttons { display: flex; gap: 8px; }
+        .buttons button { width: auto; padding: 10px 16px; }
+        button.secondary { background: transparent; color: var(--accent); }
+        .table-wrap { overflow-x: auto; }
+    </style>
+
+    <h1>My calculations</h1>
+    <p class="hint">Add, view, edit and delete the calculations saved to your account.</p>
+
+    <div id="message" class="status" role="status" aria-live="polite"></div>
+
+    <div id="login-required" hidden>
+        <p>You need to be logged in to see your calculations.</p>
+        <p class="switch"><a href="/login">Log in</a> or <a href="/register">create an account</a>.</p>
+    </div>
+
+    <div id="app" hidden>
+        <!-- Add -->
+        <section>
+            <h2>Add a calculation</h2>
+            <form id="add-form" novalidate>
+                <div class="row">
+                    <div>
+                        <label for="add-a">First number (a)</label>
+                        <input id="add-a" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 10">
+                    </div>
+                    <div>
+                        <label for="add-b">Second number (b)</label>
+                        <input id="add-b" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 5">
+                    </div>
+                    <div>
+                        <label for="add-type">Operation</label>
+                        <select id="add-type">
+                            <option value="Add">Add (a + b)</option>
+                            <option value="Sub">Sub (a − b)</option>
+                            <option value="Multiply">Multiply (a × b)</option>
+                            <option value="Divide">Divide (a ÷ b)</option>
+                        </select>
+                    </div>
+                    <button id="add-button" type="submit">Add</button>
+                </div>
+            </form>
+        </section>
+
+        <!-- Browse -->
+        <section>
+            <h2>Saved calculations</h2>
+            <p id="empty" class="hint" hidden>No calculations yet. Add one above.</p>
+            <div class="table-wrap">
+                <table id="calc-table">
+                    <thead>
+                        <tr><th>Calculation</th><th>Result</th><th>Last changed</th><th></th></tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Read -->
+        <section id="details" class="panel" hidden>
+            <h2>Calculation details</h2>
+            <dl>
+                <dt>Operation</dt><dd id="detail-type"></dd>
+                <dt>a</dt><dd id="detail-a"></dd>
+                <dt>b</dt><dd id="detail-b"></dd>
+                <dt>Result</dt><dd id="detail-result"></dd>
+                <dt>Created</dt><dd id="detail-created"></dd>
+                <dt>Last changed</dt><dd id="detail-updated"></dd>
+                <dt>ID</dt><dd id="detail-id"></dd>
+            </dl>
+            <div class="buttons">
+                <button id="close-details" type="button" class="secondary">Close</button>
+            </div>
+        </section>
+
+        <!-- Edit -->
+        <section id="edit-section" class="panel" hidden>
+            <h2>Edit calculation</h2>
+            <form id="edit-form" novalidate>
+                <p class="hint">Operation: <strong id="edit-type"></strong> (the operation can't be changed)</p>
+                <div class="row">
+                    <div>
+                        <label for="edit-a">First number (a)</label>
+                        <input id="edit-a" type="text" inputmode="decimal" autocomplete="off">
+                    </div>
+                    <div>
+                        <label for="edit-b">Second number (b)</label>
+                        <input id="edit-b" type="text" inputmode="decimal" autocomplete="off">
+                    </div>
+                </div>
+                <div class="buttons">
+                    <button id="save-button" type="submit">Save changes</button>
+                    <button id="cancel-edit" type="button" class="secondary">Cancel</button>
+                </div>
+            </form>
+        </section>
+    </div>
+{% endblock %}
+
+{% block script %}
+<script>
+    const OPERATIONS = ["Add", "Sub", "Multiply", "Divide"];
+    const SYMBOLS = { Add: "+", Sub: "−", Multiply: "×", Divide: "÷" };
+    // A plain decimal number, optionally with an exponent: 10, -2.5, .5, 1e3.
+    const NUMBER_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
+    const message = document.getElementById("message");
+    const app = document.getElementById("app");
+    const loginRequired = document.getElementById("login-required");
+    const tableBody = document.querySelector("#calc-table tbody");
+    const empty = document.getElementById("empty");
+    const details = document.getElementById("details");
+    const editSection = document.getElementById("edit-section");
+    const addForm = document.getElementById("add-form");
+    const editForm = document.getElementById("edit-form");
+    const addA = document.getElementById("add-a");
+    const addB = document.getElementById("add-b");
+    const addType = document.getElementById("add-type");
+    const editA = document.getElementById("edit-a");
+    const editB = document.getElementById("edit-b");
+
+    let editing = null;   // the calculation being edited
+
+    function describe(calc) {
+        return `${calc.a} ${SYMBOLS[calc.type] || "?"} ${calc.b} = ${calc.result}`;
+    }
+
+    function formatTime(value) {
+        const date = new Date(value);
+        return isNaN(date) ? value : date.toLocaleString();
+    }
+
+    // ----- Client-side validation (the server checks again) -----------------
+
+    // Returns the number, or null after showing an error next to the input.
+    function readNumber(input, name) {
+        const text = input.value.trim();
+        if (text === "") {
+            return invalid(input, `Please enter a value for ${name}`);
+        }
+        if (!NUMBER_PATTERN.test(text) || !Number.isFinite(Number(text))) {
+            return invalid(input, `${name} must be a number`);
+        }
+        return Number(text);
+    }
+
+    function invalid(input, text) {
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+        show(message, `Error: ${text}`, "error");
+        return null;
+    }
+
+    function clearInvalid(...inputs) {
+        inputs.forEach((input) => input.removeAttribute("aria-invalid"));
+    }
+
+    // Checks shared by Add and Edit. Returns {a, b} or null.
+    function validate(aInput, bInput, type) {
+        if (!OPERATIONS.includes(type)) {
+            show(message, "Error: Please choose a valid operation", "error");
+            return null;
+        }
+        const a = readNumber(aInput, "a");
+        if (a === null) return null;
+        const b = readNumber(bInput, "b");
+        if (b === null) return null;
+        if (type === "Divide" && b === 0) {
+            invalid(bInput, "Cannot divide by zero");
+            return null;
+        }
+        return { a, b };
+    }
+
+    // ----- Talking to the API ------------------------------------------------
+
+    // Sends the stored token; a 401 means we're not (or no longer) logged in.
+    async function api(method, url, data) {
+        const options = { method };
+        if (data !== undefined) {
+            options.headers = { "Content-Type": "application/json" };
+            options.body = JSON.stringify(data);
+        }
+        const response = await authFetch(url, options);
+        let body = null;
+        try { body = await response.json(); } catch (err) { /* 204 has no body */ }
+        if (response.status === 401) {
+            clearToken();
+            refreshAccount();
+            showLoggedOut("Error: Your session has expired. Please log in again.");
+        }
+        return { response, body };
+    }
+
+    function showLoggedOut(text) {
+        app.hidden = true;
+        loginRequired.hidden = false;
+        tableBody.replaceChildren();
+        if (text) show(message, text, "error");
+    }
+
+    function serverError(body) {
+        show(message, `Error: ${errorMessage(body)}`, "error");
+    }
+
+    function unreachable() {
+        show(message, "Error: Could not reach the server", "error");
+    }
+
+    // ----- Browse ------------------------------------------------------------
+
+    function renderRow(calc) {
+        const row = document.createElement("tr");
+        row.dataset.id = calc.id;
+
+        const expression = document.createElement("td");
+        expression.className = "expression";
+        expression.textContent = `${calc.a} ${SYMBOLS[calc.type]} ${calc.b}`;
+
+        const result = document.createElement("td");
+        result.className = "result";
+        result.textContent = calc.result;
+
+        const updated = document.createElement("td");
+        updated.textContent = formatTime(calc.updated_at);
+
+        const actions = document.createElement("td");
+        actions.className = "actions";
+        for (const [label, cls, handler] of [
+            ["View", "view-button", () => viewCalculation(calc.id)],
+            ["Edit", "edit-button", () => startEdit(calc)],
+            ["Delete", "delete-button", () => deleteCalculation(calc)],
+        ]) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = cls;
+            button.textContent = label;
+            button.setAttribute("aria-label", `${label} ${describe(calc)}`);
+            button.addEventListener("click", handler);
+            actions.append(button);
+        }
+
+        row.append(expression, result, updated, actions);
+        return row;
+    }
+
+    async function loadCalculations() {
+        try {
+            const { response, body } = await api("GET", "/calculations");
+            if (!response.ok) {
+                if (response.status !== 401) serverError(body);
+                return;
+            }
+            app.hidden = false;
+            loginRequired.hidden = true;
+            tableBody.replaceChildren(...body.map(renderRow));
+            empty.hidden = body.length > 0;
+        } catch (err) {
+            unreachable();
+        }
+    }
+
+    // ----- Add ---------------------------------------------------------------
+
+    addForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        clearInvalid(addA, addB);
+        const type = addType.value;
+        const values = validate(addA, addB, type);
+        if (!values) return;
+
+        const button = document.getElementById("add-button");
+        button.disabled = true;
+        try {
+            const { response, body } = await api("POST", "/calculations", { ...values, type });
+            if (response.ok) {
+                addA.value = "";
+                addB.value = "";
+                show(message, `Calculation added: ${describe(body)}`, "ok");
+                await loadCalculations();
+            } else if (response.status !== 401) {
+                serverError(body);
+            }
+        } catch (err) {
+            unreachable();
+        } finally {
+            button.disabled = false;
+        }
+    });
+
+    // ----- Read --------------------------------------------------------------
+
+    async function viewCalculation(id) {
+        try {
+            const { response, body } = await api("GET", `/calculations/${id}`);
+            if (!response.ok) {
+                if (response.status !== 401) {
+                    serverError(body);
+                    if (response.status === 404) await loadCalculations();
+                }
+                return;
+            }
+            document.getElementById("detail-type").textContent = body.type;
+            document.getElementById("detail-a").textContent = body.a;
+            document.getElementById("detail-b").textContent = body.b;
+            document.getElementById("detail-result").textContent = body.result;
+            document.getElementById("detail-created").textContent = formatTime(body.created_at);
+            document.getElementById("detail-updated").textContent = formatTime(body.updated_at);
+            document.getElementById("detail-id").textContent = body.id;
+            editSection.hidden = true;
+            details.hidden = false;
+            details.scrollIntoView({ block: "nearest" });
+        } catch (err) {
+            unreachable();
+        }
+    }
+
+    document.getElementById("close-details").addEventListener("click", () => {
+        details.hidden = true;
+    });
+
+    // ----- Edit --------------------------------------------------------------
+
+    function startEdit(calc) {
+        editing = calc;
+        clearInvalid(editA, editB);
+        document.getElementById("edit-type").textContent = calc.type;
+        editA.value = calc.a;
+        editB.value = calc.b;
+        details.hidden = true;
+        editSection.hidden = false;
+        editA.focus();
+    }
+
+    function stopEdit() {
+        editing = null;
+        editSection.hidden = true;
+    }
+
+    document.getElementById("cancel-edit").addEventListener("click", stopEdit);
+
+    editForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!editing) return;
+        clearInvalid(editA, editB);
+        const values = validate(editA, editB, editing.type);
+        if (!values) return;
+        if (values.a === editing.a && values.b === editing.b) {
+            show(message, "Error: Change a or b before saving", "error");
+            return;
+        }
+
+        const button = document.getElementById("save-button");
+        button.disabled = true;
+        try {
+            const { response, body } = await api("PATCH", `/calculations/${editing.id}`, values);
+            if (response.ok) {
+                stopEdit();
+                show(message, `Calculation updated: ${describe(body)}`, "ok");
+                await loadCalculations();
+            } else if (response.status !== 401) {
+                serverError(body);
+                if (response.status === 404) {
+                    stopEdit();
+                    await loadCalculations();
+                }
+            }
+        } catch (err) {
+            unreachable();
+        } finally {
+            button.disabled = false;
+        }
+    });
+
+    // ----- Delete ------------------------------------------------------------
+
+    async function deleteCalculation(calc) {
+        if (!confirm(`Delete ${describe(calc)}?`)) return;
+        try {
+            const { response, body } = await api("DELETE", `/calculations/${calc.id}`);
+            if (response.ok) {
+                if (editing && editing.id === calc.id) stopEdit();
+                details.hidden = true;
+                show(message, `Calculation deleted: ${describe(calc)}`, "ok");
+                await loadCalculations();
+            } else if (response.status !== 401) {
+                serverError(body);
+                if (response.status === 404) await loadCalculations();
+            }
+        } catch (err) {
+            unreachable();
+        }
+    }
+
+    // ----- Start -------------------------------------------------------------
+
+    document.addEventListener("logged-out", () => {
+        stopEdit();
+        details.hidden = true;
+        showLoggedOut();
+        message.textContent = "";
+        message.className = "status";
+    });
+
+    if (getToken()) {
+        loadCalculations();
+    } else {
+        showLoggedOut();
+    }
+</script>
+{% endblock %}

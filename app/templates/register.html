@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% set page = "register" %}
+{% block title %}Register{% endblock %}
+
+{% block content %}
+    <h1>Create an account</h1>
+    <p class="hint">Use at least 8 characters with an uppercase letter, a lowercase letter and a digit.</p>
+
+    <form id="register-form" novalidate>
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+
+        <label for="confirm-password">Confirm password</label>
+        <input id="confirm-password" name="confirm_password" type="password" autocomplete="new-password" required>
+
+        <button id="register-button" type="submit">Register</button>
+    </form>
+
+    <div id="message" class="status" role="status" aria-live="polite"></div>
+    <p class="switch">Already have an account? <a href="/login">Log in</a></p>
+{% endblock %}
+
+{% block script %}
+<script>
+    const form = document.getElementById("register-form");
+    const email = document.getElementById("email");
+    const password = document.getElementById("password");
+    const confirmPassword = document.getElementById("confirm-password");
+    const message = document.getElementById("message");
+    const button = document.getElementById("register-button");
+
+    const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const MIN_PASSWORD_LENGTH = 8;
+
+    // Returns [field, message] for the first problem, or null if the form is fine.
+    function findProblem() {
+        if (!EMAIL_PATTERN.test(email.value.trim())) {
+            return [email, "Please enter a valid email address"];
+        }
+        const pw = password.value;
+        if (pw.length < MIN_PASSWORD_LENGTH) {
+            return [password, `Password must be at least ${MIN_PASSWORD_LENGTH} characters`];
+        }
+        if (!/[A-Z]/.test(pw) || !/[a-z]/.test(pw) || !/\d/.test(pw)) {
+            return [password, "Password must contain an uppercase letter, a lowercase letter and a digit"];
+        }
+        if (confirmPassword.value !== pw) {
+            return [confirmPassword, "Passwords do not match"];
+        }
+        return null;
+    }
+
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        [email, password, confirmPassword].forEach((input) => input.removeAttribute("aria-invalid"));
+
+        const problem = findProblem();
+        if (problem) {
+            const [field, text] = problem;
+            field.setAttribute("aria-invalid", "true");
+            field.focus();
+            show(message, `Error: ${text}`, "error");
+            return;
+        }
+
+        button.disabled = true;
+        try {
+            const { response, body } = await postJson("/register", {
+                email: email.value.trim(),
+                password: password.value,
+                confirm_password: confirmPassword.value,
+            });
+            if (response.status === 201) {
+                saveToken(body.access_token);
+                await refreshAccount();   // uses the new token on GET /users/me
+                form.reset();
+                show(message, `Registration successful! You are logged in as ${body.user.email}.`, "ok");
+            } else {
+                show(message, `Error: ${errorMessage(body)}`, "error");
+            }
+        } catch (err) {
+            show(message, "Error: Could not reach the server", "error");
+        } finally {
+            button.disabled = false;
+        }
+    });
+</script>
+{% endblock %}

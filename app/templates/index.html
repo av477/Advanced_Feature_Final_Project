@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% set page = "calculator" %}
+{% block title %}Calculator{% endblock %}
+
+{% block content %}
+    <h1>Calculator</h1>
+    <p class="hint">Enter two numbers, pick an operation, and press Calculate.</p>
+
+    <form id="calc-form" novalidate>
+        <label for="a">First number (a)</label>
+        <input id="a" name="a" type="number" step="any" placeholder="e.g. 10" required>
+
+        <label for="b">Second number (b)</label>
+        <input id="b" name="b" type="number" step="any" placeholder="e.g. 5" required>
+
+        <label for="type">Operation</label>
+        <select id="type" name="type">
+            <option value="Add">Add (a + b)</option>
+            <option value="Sub">Sub (a − b)</option>
+            <option value="Multiply">Multiply (a × b)</option>
+            <option value="Divide">Divide (a ÷ b)</option>
+        </select>
+
+        <button id="calculate" type="submit">Calculate</button>
+    </form>
+
+    <div id="result" role="status" aria-live="polite"></div>
+{% endblock %}
+
+{% block script %}
+<script>
+    const form = document.getElementById("calc-form");
+    const output = document.getElementById("result");
+    const button = document.getElementById("calculate");
+
+    // The calculator tests check the class is exactly "ok" or "error".
+    function showResult(text, kind) {
+        output.textContent = text;
+        output.className = kind;
+    }
+
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const a = document.getElementById("a").value;
+        const b = document.getElementById("b").value;
+        const type = document.getElementById("type").value;
+
+        if (a.trim() === "" || b.trim() === "") {
+            showResult("Error: Please enter both numbers", "error");
+            return;
+        }
+
+        button.disabled = true;
+        try {
+            const { response, body } = await postJson("/calculate", { a: Number(a), b: Number(b), type });
+            if (response.ok) {
+                showResult(`Result: ${body.result}`, "ok");
+            } else {
+                showResult(`Error: ${errorMessage(body)}`, "error");
+            }
+        } catch (err) {
+            showResult("Error: Could not reach the server", "error");
+        } finally {
+            button.disabled = false;
+        }
+    });
+</script>
+{% endblock %}

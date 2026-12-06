@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% set page = "login" %}
+{% block title %}Log in{% endblock %}
+
+{% block content %}
+    <h1>Log in</h1>
+    <p class="hint">Enter the email and password you registered with.</p>
+
+    <form id="login-form" novalidate>
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="username" placeholder="you@example.com" required>
+
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+
+        <button id="login-button" type="submit">Log in</button>
+    </form>
+
+    <div id="message" class="status" role="status" aria-live="polite"></div>
+    <p class="switch">No account yet? <a href="/register">Register</a></p>
+{% endblock %}
+
+{% block script %}
+<script>
+    const form = document.getElementById("login-form");
+    const email = document.getElementById("email");
+    const password = document.getElementById("password");
+    const message = document.getElementById("message");
+    const button = document.getElementById("login-button");
+
+    const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        [email, password].forEach((input) => input.removeAttribute("aria-invalid"));
+
+        // Minimal checks: the real check is the server's.
+        if (!EMAIL_PATTERN.test(email.value.trim())) {
+            email.setAttribute("aria-invalid", "true");
+            show(message, "Error: Please enter a valid email address", "error");
+            return;
+        }
+        if (password.value === "") {
+            password.setAttribute("aria-invalid", "true");
+            show(message, "Error: Please enter your password", "error");
+            return;
+        }
+
+        button.disabled = true;
+        try {
+            const { response, body } = await postJson("/login", {
+                email: email.value.trim(),
+                password: password.value,
+            });
+            if (response.ok) {
+                saveToken(body.access_token);
+                await refreshAccount();   // uses the new token on GET /users/me
+                password.value = "";
+                show(message, `Login successful. Welcome back, ${body.user.username}!`, "ok");
+            } else if (response.status === 401) {
+                clearToken();
+                await refreshAccount();   // hides the "Logged in as" bar
+                show(message, "Error: Invalid email or password", "error");
+            } else {
+                show(message, `Error: ${errorMessage(body)}`, "error");
+            }
+        } catch (err) {
+            show(message, "Error: Could not reach the server", "error");
+        } finally {
+            button.disabled = false;
+        }
+    });
+</script>
+{% endblock %}
