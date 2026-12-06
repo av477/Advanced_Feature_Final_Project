@@ -1,9 +1,29 @@
-# Reflection: Assignment 14, Complete BREAD Functionality
+# Reflection: Final Project, Advanced Feature
 
-## What I built
+## Overview
 
-This assignment extended my Assignment 13 project (JWT registration and login)
-into a full BREAD application for calculations:
+My final project builds on the calculator application I developed through the
+course. Its starting point is my Assignment 14 project: a FastAPI app with JWT
+registration and login, complete BREAD operations for saved calculations, a
+browser front end, three levels of automated tests, and a CI/CD pipeline that
+publishes a Docker image. For the final project I am adding an advanced
+feature on top of this foundation.
+
+## The advanced feature
+
+> **To be completed once the feature is built.** Suggested points to cover:
+>
+> - **What the feature is** and why I chose it.
+> - **How it works:** new routes, models or migrations, and front-end changes.
+> - **How I tested it:** unit, integration and Playwright tests, positive and
+>   negative cases.
+> - **Challenges** I ran into and how I solved them.
+> - **What I learned** from building it.
+
+## The foundation: complete BREAD functionality (Assignment 14)
+
+In Assignment 14 I extended my Assignment 13 project (JWT registration and
+login) into a full BREAD application for calculations:
 
 - **Back end:** five FastAPI routes under `/calculations` (Browse, Read, Edit,
   Add, Delete), all protected by the JWT login token and limited to the
@@ -21,7 +41,7 @@ When I started, my project already had `GET`, `POST`, `PATCH` and `DELETE`
 routes for `/calculations` from earlier modules. At first glance BREAD looked
 finished. Looking closer, none of the routes checked who was calling: anyone
 could list every user's calculations, edit or delete them, and `POST` trusted a
-`user_id` sent in the request body. The assignment asks for calculations
+`user_id` sent in the request body. The assignment asked for calculations
 "belonging to the logged-in user", so the real work was **authorization**, not
 new routes.
 
@@ -104,7 +124,7 @@ Every push runs the GitHub Actions workflow:
    broken API.
 2. **Image job:** runs only if all tests pass. It builds the Docker image,
    scans it with **Trivy**, and on `main` pushes it to Docker Hub
-   (`av477/assignment14-complete-bread-functionality`) tagged both `latest`
+   (`av477/advanced-feature_final_project`) tagged both `latest`
    and with the commit SHA. The SHA tag means any deployed version can be
    traced back to its exact commit.
 
@@ -123,11 +143,11 @@ Every push runs the GitHub Actions workflow:
   clear error message if the secrets are missing instead of failing in an
   unclear way. The JWT signing key comes from an environment variable;
   the value in `docker-compose.yml` is only a local development default.
-- **Image naming.** Because I copied the previous assignment, the workflow was
-  still set to push to the Assignment 13 image name. Renaming it to
-  `assignment14-complete-bread-functionality` (Docker image names must be
-  lowercase) made sure this assignment gets its own Docker Hub repository
-  instead of overwriting the old one.
+- **Image naming.** Because I started the final project from a copy of
+  Assignment 14, the workflow was still set to push to the Assignment 14 image
+  name. Renaming it to `advanced-feature_final_project` (Docker image names
+  must be lowercase) made sure the final project gets its own Docker Hub
+  repository instead of overwriting the old one.
 
 ## Challenges
 
@@ -147,17 +167,22 @@ Every push runs the GitHub Actions workflow:
   all tables. I ran the tests against a throwaway PostgreSQL container on a
   different port so they could never wipe the data of the app running in
   `docker compose`.
-- **Project setup.** I copied the Assignment 13 project as a starting point, so
-  I also had to rename the leftover project and Docker image names to the new
-  assignment.
+- **Project setup.** Each step started from a copy of the previous one
+  (Assignment 13 → Assignment 14 → final project), so each time I had to rename
+  the leftover project and Docker image names.
 
-## Results
+## Results so far
+
+These numbers describe the Assignment 14 foundation; I will update them after
+adding the advanced feature and its tests.
 
 - 348 unit and integration tests and 69 Playwright browser tests pass.
 - CI runs all three test suites, requires at least 90 % coverage, scans the
   Docker image with Trivy, and pushes it to Docker Hub from `main`.
 
-## What I would improve next
+## Possible improvements and feature ideas
+
+Some of these could become the final project's advanced feature:
 
 - Allow changing the operation type when editing (this needs care because each
   type is a different SQLAlchemy subclass in single-table inheritance).

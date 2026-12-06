@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE_NAME: assignment14-complete-bread-functionality
+  IMAGE_NAME: advanced-feature_final_project
 
 jobs:
   test:
