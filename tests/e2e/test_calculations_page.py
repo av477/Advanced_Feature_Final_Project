@@ -322,9 +322,11 @@ def test_add_rejects_an_unknown_operation(page: Page, server_url):
     user = new_user(page, server_url)
     open_page_as(page, server_url, user)
     expect(page.locator("#app")).to_be_visible()
+    # Wait for the summary request too, so only new requests are tracked below.
+    expect(page.locator("#stats")).to_have_attribute("data-loaded", "true")
     page.evaluate(
         "() => { const s = document.getElementById('add-type');"
-        " s.add(new Option('Power', 'Power')); s.value = 'Power'; }"
+        " s.add(new Option('Root', 'Root')); s.value = 'Root'; }"
     )
     sent = track_api(page)
 

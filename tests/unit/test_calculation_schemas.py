@@ -49,7 +49,7 @@ def test_type_is_case_insensitive(raw, expected):
     assert make(type=raw).type is expected
 
 
-@pytest.mark.parametrize("bad_type", ["Power", "plus", "", "Subtract", 1, None])
+@pytest.mark.parametrize("bad_type", ["Root", "plus", "", "Subtract", 1, None])
 def test_invalid_type_is_rejected(bad_type):
     with pytest.raises(ValidationError):
         make(type=bad_type)
@@ -61,7 +61,7 @@ def test_divide_by_zero_is_rejected(zero):
         make(b=zero)
 
 
-@pytest.mark.parametrize("calculation_type", ["Add", "Sub", "Multiply"])
+@pytest.mark.parametrize("calculation_type", ["Add", "Sub", "Multiply", "Power"])
 def test_zero_b_is_fine_for_other_types(calculation_type):
     assert make(type=calculation_type, b=0).b == 0
 

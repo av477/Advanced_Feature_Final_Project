@@ -1,6 +1,7 @@
 """FastAPI application: calculator, register and login pages, users and calculations.
 
-Pages: GET / (calculator), GET /my-calculations (BREAD), GET /register, GET /login.
+Pages: GET / (calculator), GET /my-calculations (BREAD and usage summary),
+       GET /profile (profile and password change), GET /register, GET /login.
 Auth:  POST /register and POST /login return a JWT (bad input -> 400,
        wrong password -> 401). /users/register and /users/login are the
        older username-based versions and still work.
@@ -15,6 +16,11 @@ calculations:
     Delete  DELETE /calculations/{id}
 Another user's calculation answers 404, exactly like one that doesn't exist,
 so the API never reveals which ids belong to someone else.
+
+Final project additions (all need a login):
+    GET   /calculations/stats   usage report: totals, counts per type, averages
+    PATCH /users/me             change username and/or email
+    POST  /users/me/password    change password; every existing token stops working
 """
 
 from pathlib import Path
@@ -40,12 +46,16 @@ from app.operations.calculations import (
     list_calculations,
     update_calculation,
 )
+from app.operations.stats import calculation_stats
 from app.operations.users import (
     DuplicateUserError,
+    WrongPasswordError,
     authenticate_user,
+    change_password,
     create_user,
     get_user,
     get_user_with_calculations,
+    update_profile,
     username_from_email,
 )
 from app.schemas import (
@@ -53,8 +63,12 @@ from app.schemas import (
     CalculationCreate,
     CalculationRead,
     CalculationResult,
+    CalculationStats,
     CalculationUpdate,
     LoginRequest,
+    Message,
+    PasswordChange,
+    ProfileUpdate,
     RegisterRequest,
     Token,
     UserCalculations,
@@ -113,6 +127,12 @@ def my_calculations_page(request: Request):
     return templates.TemplateResponse(request, "my_calculations.html")
 
 
+@app.get("/profile", response_class=HTMLResponse, include_in_schema=False)
+def profile_page(request: Request):
+    """Change username, email or password. Public page; uses the stored token."""
+    return templates.TemplateResponse(request, "profile.html")
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -168,6 +188,24 @@ def browse_calculations(
 ):
     """Browse: every calculation of the logged-in user, oldest first."""
     return list_calculations(db, current_user.id)
+
+
+# Declared before /calculations/{calculation_id}: otherwise "stats" would be
+# taken as a calculation id (and rejected as not a UUID).
+@app.get(
+    "/calculations/stats",
+    response_model=CalculationStats,
+    responses=error_responses(401),
+)
+def read_calculation_stats(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    """Report/History: a summary of the logged-in user's calculations.
+
+    Total, count per type (0 for unused types), most-used type, average a, b
+    and result, and when the first and last calculations were made.
+    """
+    return calculation_stats(db, current_user.id)
 
 
 def find_own_calculation(calculation_id: UUID, user: User, db: Session) -> Calculation:
@@ -231,7 +269,7 @@ def remove_calculation(
 def issue_token(user: User) -> Token:
     """A signed JWT for ``user``, plus who it belongs to."""
     return Token(
-        access_token=create_access_token(user.id),
+        access_token=create_access_token(user.id, version=user.token_version),
         expires_in=get_settings().access_token_expire_minutes * 60,
         user=UserRead.model_validate(user),
     )
@@ -315,6 +353,50 @@ def login_user(credentials: UserLogin, db: Session = Depends(get_db)):
 def read_current_user(current_user: User = Depends(get_current_user)):
     """The logged-in user (needs ``Authorization: Bearer <token>``)."""
     return current_user
+
+
+@app.patch(
+    "/users/me",
+    response_model=UserRead,
+    responses=error_responses(401, 409),
+)
+def update_current_user(
+    changes: ProfileUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Profile: change the logged-in user's username and/or email.
+
+    Both are stored lowercase. A name or email that another account already
+    uses gives 409. The login token stays valid (it identifies the user by id).
+    """
+    try:
+        return update_profile(db, current_user, changes)
+    except DuplicateUserError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@app.post(
+    "/users/me/password",
+    response_model=Message,
+    responses=error_responses(400, 401),
+)
+def change_current_user_password(
+    form: PasswordChange,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Change the password. Needs the current password (400 if it's wrong).
+
+    The new password is stored as a bcrypt hash. Afterwards EVERY existing
+    login token, including the one used for this request, is rejected with
+    401, so the user must log in again with the new password.
+    """
+    try:
+        change_password(db, current_user, form.current_password, form.new_password)
+    except WrongPasswordError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return Message(detail="Password changed. Please log in again with your new password.")
 
 
 @app.get("/users/{user_id}", response_model=UserRead, responses=error_responses(404))

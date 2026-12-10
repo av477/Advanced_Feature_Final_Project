@@ -1,0 +1,270 @@
+{% extends "base.html" %}
+{% set page = "profile" %}
+{% block title %}Profile{% endblock %}
+
+{% block content %}
+    <style>
+        section { margin-top: 24px; }
+        h2 { margin: 0 0 4px; font-size: 1.1rem; }
+        dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 8px 0 0; }
+        dt { color: var(--muted); font-weight: 600; font-size: 0.9rem; }
+        dd { margin: 0; overflow-wrap: anywhere; }
+        #profile-app[hidden], #login-required[hidden], #relogin[hidden] { display: none; }
+    </style>
+
+    <h1>Profile</h1>
+    <p class="hint">Update your username or email, or change your password.</p>
+
+    <div id="message" class="status" role="status" aria-live="polite"></div>
+
+    <div id="login-required" hidden>
+        <p>You need to be logged in to see your profile.</p>
+        <p class="switch"><a href="/login">Log in</a> or <a href="/register">create an account</a>.</p>
+    </div>
+
+    <p id="relogin" class="switch" hidden><a href="/login">Go to the login page</a></p>
+
+    <div id="profile-app" hidden>
+        <section>
+            <h2>Account</h2>
+            <dl>
+                <dt>Username</dt><dd id="current-username"></dd>
+                <dt>Email</dt><dd id="current-email"></dd>
+                <dt>Member since</dt><dd id="current-created"></dd>
+            </dl>
+        </section>
+
+        <section>
+            <h2>Update profile</h2>
+            <form id="profile-form" novalidate>
+                <label for="username">Username</label>
+                <input id="username" name="username" type="text" autocomplete="username" minlength="3" maxlength="50">
+
+                <label for="email">Email</label>
+                <input id="email" name="email" type="email" autocomplete="email">
+
+                <button id="save-profile" type="submit">Save profile</button>
+            </form>
+        </section>
+
+        <section>
+            <h2>Change password</h2>
+            <p class="hint">At least 8 characters with an uppercase letter, a lowercase letter and a digit.
+                You'll be logged out everywhere and asked to log in again.</p>
+            <form id="password-form" novalidate>
+                <label for="current-password">Current password</label>
+                <input id="current-password" type="password" autocomplete="current-password">
+
+                <label for="new-password">New password</label>
+                <input id="new-password" type="password" autocomplete="new-password" minlength="8">
+
+                <label for="confirm-password">Confirm new password</label>
+                <input id="confirm-password" type="password" autocomplete="new-password">
+
+                <button id="change-password-button" type="submit">Change password</button>
+            </form>
+        </section>
+    </div>
+{% endblock %}
+
+{% block script %}
+<script>
+    // Same rules as the server (app/schemas/user.py).
+    const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,50}$/;
+    const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const MIN_PASSWORD_LENGTH = 8;
+
+    const message = document.getElementById("message");
+    const profileApp = document.getElementById("profile-app");
+    const loginRequired = document.getElementById("login-required");
+    const relogin = document.getElementById("relogin");
+    const profileForm = document.getElementById("profile-form");
+    const passwordForm = document.getElementById("password-form");
+    const username = document.getElementById("username");
+    const email = document.getElementById("email");
+    const currentPassword = document.getElementById("current-password");
+    const newPassword = document.getElementById("new-password");
+    const confirmPassword = document.getElementById("confirm-password");
+
+    let current = null;   // the user as last loaded from GET /users/me
+
+    function invalid(input, text) {
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+        show(message, `Error: ${text}`, "error");
+    }
+
+    function clearInvalid(...inputs) {
+        inputs.forEach((input) => input.removeAttribute("aria-invalid"));
+    }
+
+    function showLoggedOut(text) {
+        profileApp.hidden = true;
+        loginRequired.hidden = false;
+        current = null;
+        if (text) show(message, text, "error");
+    }
+
+    // Sends the stored token; a 401 means the login is gone (expired, or the
+    // password was changed elsewhere).
+    async function api(method, url, data) {
+        const options = { method };
+        if (data !== undefined) {
+            options.headers = { "Content-Type": "application/json" };
+            options.body = JSON.stringify(data);
+        }
+        const response = await authFetch(url, options);
+        let body = null;
+        try { body = await response.json(); } catch (err) { /* no body */ }
+        if (response.status === 401) {
+            clearToken();
+            refreshAccount();
+            showLoggedOut("Error: Your session has expired. Please log in again.");
+        }
+        return { response, body };
+    }
+
+    function render(user) {
+        current = user;
+        document.getElementById("current-username").textContent = user.username;
+        document.getElementById("current-email").textContent = user.email;
+        const created = new Date(user.created_at);
+        document.getElementById("current-created").textContent =
+            isNaN(created) ? user.created_at : created.toLocaleDateString();
+        username.value = user.username;
+        email.value = user.email;
+    }
+
+    async function loadProfile() {
+        try {
+            const { response, body } = await api("GET", "/users/me");
+            if (response.ok) {
+                render(body);
+                profileApp.hidden = false;
+                loginRequired.hidden = true;
+            } else if (response.status !== 401) {
+                show(message, `Error: ${errorMessage(body)}`, "error");
+            }
+        } catch (err) {
+            show(message, "Error: Could not reach the server", "error");
+        }
+    }
+
+    // ----- Update profile ------------------------------------------------------
+
+    profileForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        clearInvalid(username, email);
+        const newUsername = username.value.trim().toLowerCase();
+        const newEmail = email.value.trim().toLowerCase();
+
+        if (!USERNAME_PATTERN.test(newUsername)) {
+            return invalid(username,
+                "Username must be 3-50 characters: letters, digits, dot, dash or underscore");
+        }
+        if (!EMAIL_PATTERN.test(newEmail)) {
+            return invalid(email, "Please enter a valid email address");
+        }
+        // Send only what changed.
+        const changes = {};
+        if (newUsername !== current.username) changes.username = newUsername;
+        if (newEmail !== current.email) changes.email = newEmail;
+        if (Object.keys(changes).length === 0) {
+            return invalid(username, "Change your username or email before saving");
+        }
+
+        const button = document.getElementById("save-profile");
+        button.disabled = true;
+        try {
+            const { response, body } = await api("PATCH", "/users/me", changes);
+            if (response.ok) {
+                render(body);
+                await refreshAccount();   // the "Logged in as" bar shows the new name
+                show(message, "Profile updated.", "ok");
+            } else if (response.status === 409) {
+                invalid(changes.username ? username : email, errorMessage(body));
+            } else if (response.status !== 401) {
+                show(message, `Error: ${errorMessage(body)}`, "error");
+            }
+        } catch (err) {
+            show(message, "Error: Could not reach the server", "error");
+        } finally {
+            button.disabled = false;
+        }
+    });
+
+    // ----- Change password -----------------------------------------------------
+
+    // Returns [field, message] for the first problem, or null.
+    function findPasswordProblem() {
+        const pw = newPassword.value;
+        if (currentPassword.value === "") {
+            return [currentPassword, "Please enter your current password"];
+        }
+        if (pw.length < MIN_PASSWORD_LENGTH) {
+            return [newPassword, `New password must be at least ${MIN_PASSWORD_LENGTH} characters`];
+        }
+        if (!/[A-Z]/.test(pw) || !/[a-z]/.test(pw) || !/\d/.test(pw)) {
+            return [newPassword,
+                "New password must contain an uppercase letter, a lowercase letter and a digit"];
+        }
+        if (confirmPassword.value !== pw) {
+            return [confirmPassword, "Passwords do not match"];
+        }
+        if (pw === currentPassword.value) {
+            return [newPassword, "New password must be different from the current password"];
+        }
+        return null;
+    }
+
+    passwordForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        clearInvalid(currentPassword, newPassword, confirmPassword);
+        const problem = findPasswordProblem();
+        if (problem) {
+            return invalid(...problem);
+        }
+
+        const button = document.getElementById("change-password-button");
+        button.disabled = true;
+        try {
+            const { response, body } = await api("POST", "/users/me/password", {
+                current_password: currentPassword.value,
+                new_password: newPassword.value,
+                confirm_password: confirmPassword.value,
+            });
+            if (response.ok) {
+                // Every old token is now invalid, including ours: log out here too.
+                passwordForm.reset();
+                clearToken();
+                await refreshAccount();
+                profileApp.hidden = true;
+                relogin.hidden = false;
+                show(message, body.detail, "ok");
+            } else if (response.status === 400) {
+                invalid(currentPassword, errorMessage(body));
+            } else if (response.status !== 401) {
+                show(message, `Error: ${errorMessage(body)}`, "error");
+            }
+        } catch (err) {
+            show(message, "Error: Could not reach the server", "error");
+        } finally {
+            button.disabled = false;
+        }
+    });
+
+    // ----- Start ---------------------------------------------------------------
+
+    document.addEventListener("logged-out", () => {
+        showLoggedOut();
+        message.textContent = "";
+        message.className = "status";
+    });
+
+    if (getToken()) {
+        loadProfile();
+    } else {
+        showLoggedOut();
+    }
+</script>
+{% endblock %}

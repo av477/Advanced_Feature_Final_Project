@@ -80,3 +80,21 @@ class CalculationRead(BaseModel):
     result: float
     created_at: datetime
     updated_at: datetime
+
+
+class CalculationStats(BaseModel):
+    """Usage report for the logged-in user (GET /calculations/stats).
+
+    The averages and dates are ``null`` while the user has no calculations.
+    """
+
+    total: int
+    # Every type is listed, with 0 for the ones never used.
+    by_type: dict[str, int]
+    # The type used most often; ties go to the type listed first. None if total is 0.
+    most_used_type: CalculationType | None
+    average_a: float | None
+    average_b: float | None
+    average_result: float | None
+    first_calculation_at: datetime | None
+    last_calculation_at: datetime | None

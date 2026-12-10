@@ -67,7 +67,7 @@ def test_database_rejects_divide_by_zero(db_session, zero):
     db_session.rollback()
 
 
-@pytest.mark.parametrize("calculation_type", ["Add", "Sub", "Multiply"])
+@pytest.mark.parametrize("calculation_type", ["Add", "Sub", "Multiply", "Power"])
 def test_database_allows_zero_b_for_other_types(db_session, calculation_type):
     user = make_user(db_session)
     insert_raw(db_session, user, calculation_type, 0)

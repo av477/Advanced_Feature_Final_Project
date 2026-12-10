@@ -6,19 +6,222 @@ My final project builds on the calculator application I developed through the
 course. Its starting point is my Assignment 14 project: a FastAPI app with JWT
 registration and login, complete BREAD operations for saved calculations, a
 browser front end, three levels of automated tests, and a CI/CD pipeline that
-publishes a Docker image. For the final project I am adding an advanced
-feature on top of this foundation.
+publishes a Docker image. For the final project I added three advanced
+features on top of this foundation:
 
-## The advanced feature
+1. two new calculation types, **Power** and **Modulus**;
+2. a **user profile and password change** page;
+3. a **Report/History** summary of each user's calculations.
 
-> **To be completed once the feature is built.** Suggested points to cover:
->
-> - **What the feature is** and why I chose it.
-> - **How it works:** new routes, models or migrations, and front-end changes.
-> - **How I tested it:** unit, integration and Playwright tests, positive and
->   negative cases.
-> - **Challenges** I ran into and how I solved them.
-> - **What I learned** from building it.
+## Feature 1: Power and Modulus
+
+### What I built and why
+
+From the suggested options I chose **Additional Calculation Type** and added
+two operations:
+
+- **Power** (`a ^ b`), e.g. `2 ^ 10 = 1024`, `9 ^ 0.5 = 3`, `2 ^ -2 = 0.25`.
+- **Modulus** (`a mod b`), the remainder of a division, e.g. `17 mod 5 = 2`.
+
+I chose this feature because it touches every layer of the application
+(enum, ORM models, database constraints and migration, Pydantic schemas,
+routes, two web pages and three test suites) while building directly on the
+design I had already created. It was a good test of whether that design was
+really extensible.
+
+### How it works
+
+- **Models.** Calculations use single-table inheritance: each type is a
+  SQLAlchemy subclass with its own `_apply` method, and the `type` column picks
+  the subclass when a row is loaded. Adding a type meant adding one subclass
+  (`Power`, `Modulus`) and one enum value. The factory, the BREAD routes and
+  the "result too large" check all worked with the new types **without any
+  changes**. This was the moment the earlier design paid off.
+- **Database migration.** The table has CHECK constraints that only allowed
+  the original four types and refused `b = 0` for Divide. I wrote migration
+  `0002` to widen both: allow `Power` and `Modulus`, and refuse `b = 0` for
+  Modulus too. PostgreSQL can't edit a CHECK constraint, so the migration drops
+  and recreates each one inside the migration's transaction. The downgrade
+  restores the old constraints; because the old schema can't hold the new
+  types, it deletes those rows first, and I documented that.
+- **Validation at three levels.** Pydantic rejects `b = 0` for Modulus with a
+  clear message. The models enforce Power's rules, which depend on both
+  numbers. The page checks the same rules before sending anything, and the
+  database constraint is the last guard.
+- **Front end.** Both pages list *Power (a ^ b)* and *Modulus (a mod b)*.
+  My calculations shows them as `2 ^ 10` and `17 mod 5` and checks the new
+  rules on Add and on Edit.
+
+### Edge cases I had to decide
+
+Power and Modulus have more edge cases than the original four operations, and
+deciding them was the most interesting part of the feature:
+
+- **0 to a negative power** (`0 ^ -1`) would mean `1 / 0`, so it is rejected
+  with "Cannot raise 0 to a negative power".
+- **A negative number to a fractional power** (`(-8) ^ 0.5`) has no real
+  answer. Python's `**` operator silently returns a *complex number* here,
+  which the API couldn't store or return as JSON. So I used `math.pow`
+  instead and check this case first, giving the clear message "A negative number can
+  only be raised to a whole-number power". Whole-number powers of negative
+  numbers (`(-2) ^ 3 = -8`) still work.
+- **Huge results** (`10 ^ 400`) make `math.pow` raise `OverflowError`, which
+  the existing base-class logic already turns into "Result is too large to
+  store".
+- **Modulus with negative numbers.** Languages disagree: Python's `%` gives
+  `-7 % 3 = 2` (sign of b), while `math.fmod` and JavaScript give `-1` (sign of
+  a). I kept Python's `%`, documented it in the README, and tested it so the
+  behaviour can't change by accident.
+
+### How I tested it
+
+- **Unit** (`tests/unit/test_power_modulus.py`): correct results, including
+  fractional and negative exponents and negative modulus; every error rule;
+  the factory returning the new subclasses; the text expression; and the
+  Pydantic schema accepting the new types in any letter case.
+- **Integration** (`tests/integration/test_power_modulus.py`): creating,
+  reading, browsing and editing the new types through the API against real
+  PostgreSQL; checking the stored rows; error responses that leave the table
+  unchanged; the database refusing a Modulus by zero inserted with raw SQL;
+  and the migration itself, including downgrading to `0001` and upgrading
+  again.
+- **End-to-end** (`tests/e2e/test_power_modulus_pages.py`): Playwright uses
+  both pages to calculate, add, view, edit and delete Power and Modulus
+  calculations; checks that the client-side rules stop the request (no `POST`
+  or `PATCH` is sent); and checks that a server error ("Result is too large to
+  store") is shown.
+
+### Challenges
+
+- **Old tests used "Power" as the example of an invalid type.** Several
+  existing tests checked that an unknown type such as "Power" is rejected.
+  Once Power became valid, those tests would have failed or, worse, tested
+  nothing. I changed them to use "Root", which is still not a supported type.
+- **A test expectation that didn't match the math library.** My first unit test
+  expected `2 ^ 3` to print as `8`, but `math.pow` always returns a float, so it
+  printed `8.0`. The code was right and the test was wrong, which reminded me to
+  check *why* a test fails before changing code.
+- **Keeping the database and the models in step.** Changing a CHECK constraint
+  in the model does nothing to an existing database. CI's `alembic check`
+  doesn't compare CHECK constraints, so I added an integration test that reads
+  the constraints from PostgreSQL and confirms the migration widened them.
+
+### What I learned
+
+- A good design makes new features small: the new types needed one subclass
+  each, and none of the five BREAD routes changed.
+- Every validation rule belongs in more than one place (page, schema, model,
+  database), each with a different job: fast feedback for the user, clear API
+  errors, correct math, and data that can never be invalid.
+- "Edge cases" are product decisions. The modulus sign rule is not a bug in
+  either language; it's a choice I had to make, document and test.
+
+## Feature 2: User profile and password change
+
+### What I built
+
+A **Profile** page where a logged-in user can change their username and/or
+email, and change their password. Behind it are two new routes:
+`PATCH /users/me` and `POST /users/me/password`. The new password is checked
+with the same strength rules as registration, must differ from the current one,
+and is stored only as a bcrypt hash. The user must type their **current**
+password, so someone who has only stolen a token can't take over the account.
+
+### The interesting part: logging out old tokens
+
+My JWTs are stateless: the server doesn't keep a list of them, so a token stays
+valid until it expires. That means after a password change, an old token (for
+example on a stolen laptop) would still work for up to 30 minutes, which defeats
+much of the point of changing the password.
+
+I solved it with a **token version**. Each user has a `token_version` column
+(migration `0003`), and every token carries the version it was issued with in a
+`ver` claim. A password change adds 1 to the version, and `get_current_user`
+rejects any token whose `ver` doesn't match with a clear 401: "Your password
+was changed. Please log in again." This needs no block list and only one
+integer per user. Tokens issued before the feature existed have no `ver`, so I
+treat a missing claim as version 0; they keep working until the first password
+change. The front end matches this: after a successful change the Profile page
+forgets its own token and asks the user to log in again.
+
+### Edge cases
+
+- **A taken username or email** gives 409. Instead of checking first and then
+  saving (two users could race between those steps), I let the database's
+  unique constraint decide and turn the `IntegrityError` into a 409.
+- **Lowercase.** Usernames and emails are saved in lowercase, as at
+  registration, so `Alice` and `alice` can't both exist.
+- **Only changed fields are sent** by the page, and the schema forbids any
+  other field, so the request can't sneak in something like `password_hash`.
+- **Wrong current password** is a 400 (the request is understood but can't be
+  carried out), not a 401, because the token itself is fine; a 401 would make
+  the page log the user out by mistake.
+
+### How I tested it
+
+- **Unit:** the `ProfileUpdate` and `PasswordChange` schemas (lowercasing,
+  every rule and its message) and the token version (round trip, missing
+  `ver` = 0, invalid `ver` such as `"1"` or `true` is rejected).
+- **Integration:** the change is saved in PostgreSQL; the stored hash is new
+  and matches only the new password; `token_version` goes up; the old token
+  gets 401 on every protected route; logging in works only with the new
+  password; a wrong current password changes nothing.
+- **End-to-end:** the full flow (log in → Profile → change password → log in
+  again with the new password, while the old one fails), the profile update,
+  duplicate errors, and every client-side check with no request sent.
+
+## Feature 3: Report/History (usage statistics)
+
+### What I built
+
+A **Summary** panel on My calculations shows the total number of
+calculations, the count for every operation, the most used operation, the
+averages of `a`, `b` and the result, and the time of the last calculation. It
+is filled from a new route, `GET /calculations/stats`, and refreshed after
+every Add, Edit and Delete.
+
+### Design decisions
+
+- **One query, done by the database.** Instead of loading every calculation
+  into Python, the route runs one `GROUP BY type` query that returns the count,
+  sums and first/last time for each operation. The work stays in PostgreSQL
+  and the cost doesn't grow with the size of the rows sent to Python.
+- **A pure function for the logic.** `summarize()` takes those per-type rows
+  and builds the report. Because it doesn't touch the database, the unit tests
+  can check empty data, ties and averages directly.
+- **No overflow.** Each value can be close to the float limit (~1e308), so
+  adding two of them would overflow. The sums are taken as `NUMERIC` (exact
+  decimals) and divided before converting back to float.
+- **Route order.** `/calculations/stats` must be declared before
+  `/calculations/{calculation_id}`, otherwise FastAPI would try to read "stats"
+  as an id and answer 422. A test checks this.
+- **Every operation is listed**, even with a count of 0, so the page doesn't
+  have to know which types exist.
+
+### How I tested it
+
+- **Unit:** `summarize()` with no data, one type, several types, a tie,
+  negative numbers and huge sums.
+- **Integration:** the route with real data, after edits and deletes, with two
+  users (each sees only their own numbers), with huge values, and without a
+  token.
+- **End-to-end:** the empty state, existing data, the tiles changing after
+  Add, Edit and Delete in the browser, and another user's calculations not
+  being counted.
+
+### Challenges for features 2 and 3
+
+- **A new request broke an old test.** One existing browser test recorded every
+  request after the page loaded and expected none. The Summary panel now loads
+  a moment after the table, so its `GET /calculations/stats` sometimes landed
+  in that list. I made the panel mark itself as loaded (`data-loaded`) and the
+  test wait for that, which removed the timing problem instead of hiding it.
+- **Stateless tokens can't be "revoked".** Logging out old tokens after a
+  password change needed a design change (the token version), not just a new
+  route.
+- **Choosing status codes.** Deciding between 400 and 401 for a wrong current
+  password mattered for the front end, because the page treats every 401 as
+  "your login is gone".
 
 ## The foundation: complete BREAD functionality (Assignment 14)
 
@@ -171,19 +374,19 @@ Every push runs the GitHub Actions workflow:
   (Assignment 13 → Assignment 14 → final project), so each time I had to rename
   the leftover project and Docker image names.
 
-## Results so far
+## Results
 
-These numbers describe the Assignment 14 foundation; I will update them after
-adding the advanced feature and its tests.
-
-- 348 unit and integration tests and 69 Playwright browser tests pass.
+- **496 unit and integration tests** and **120 Playwright browser tests** pass
+  (up from 348 and 69 in Assignment 14), with 99 % code coverage.
+- `alembic check` confirms the models and migrations match.
 - CI runs all three test suites, requires at least 90 % coverage, scans the
   Docker image with Trivy, and pushes it to Docker Hub from `main`.
 
-## Possible improvements and feature ideas
+## What I would improve next
 
-Some of these could become the final project's advanced feature:
-
+- Add more operation types the same way, such as square root or logarithm.
+- Add a "forgot password" flow by email, and let users delete their account.
+- Add charts and a date range (for example "this month") to the Summary panel.
 - Allow changing the operation type when editing (this needs care because each
   type is a different SQLAlchemy subclass in single-table inheritance).
 - Add a `PUT` route for full replacement alongside `PATCH`.

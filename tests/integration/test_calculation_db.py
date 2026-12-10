@@ -129,7 +129,7 @@ def test_check_constraint_rejects_unknown_type(db_session, user):
         db_session.execute(
             text(
                 "INSERT INTO calculations (id, user_id, type, a, b, result) "
-                "VALUES (:id, :user_id, 'Power', 1, 2, 1)"
+                "VALUES (:id, :user_id, 'Root', 1, 2, 1)"
             ),
             {"id": uuid.uuid4(), "user_id": user.id},
         )

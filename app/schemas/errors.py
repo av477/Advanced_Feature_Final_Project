@@ -14,6 +14,7 @@ class ErrorMessage(BaseModel):
 def error_responses(*codes: int) -> dict[int | str, dict[str, Any]]:
     """Build a route's ``responses=`` entry so /docs lists these error codes."""
     descriptions = {
+        400: "The request can't be carried out (e.g. wrong current password)",
         401: "Missing, invalid or expired credentials",
         404: "Not found",
         409: "Conflict with existing data",
