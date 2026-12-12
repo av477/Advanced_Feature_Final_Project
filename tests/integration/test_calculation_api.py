@@ -64,7 +64,7 @@ def test_calculate_without_saving(client, owner, calculation_type, expected):
     [
         ({"a": 1, "b": 0, "type": "Divide"}, "b must not be zero"),
         ({"a": 1e308, "b": 10, "type": "Multiply"}, "too large"),
-        ({"a": 1, "b": 2, "type": "Power"}, "Input should be"),
+        ({"a": 1, "b": 2, "type": "Root"}, "Input should be"),
     ],
 )
 def test_calculate_errors_return_422(client, payload, message):
@@ -150,7 +150,7 @@ def test_divide_by_zero_returns_422(client, owner):
 
 @pytest.mark.parametrize(
     "payload",
-    [{"type": "Power"}, {"a": "abc"}, {"b": None}, {"type": None}, {"a": "inf"}],
+    [{"type": "Root"}, {"a": "abc"}, {"b": None}, {"type": None}, {"a": "inf"}],
 )
 def test_invalid_input_returns_422(client, owner, payload):
     assert create(client, owner, **payload).status_code == 422

@@ -32,6 +32,7 @@ def json_schema(part):
 ROUTES = [
     ("post", "/calculations", "CalculationBase", "201", "CalculationRead", {"401", "422"}),
     ("get", "/calculations", None, "200", "list[CalculationRead]", {"401"}),
+    ("get", "/calculations/stats", None, "200", "CalculationStats", {"401"}),
     ("get", "/calculations/{calculation_id}", None, "200", "CalculationRead",
      {"401", "404", "422"}),
     ("patch", "/calculations/{calculation_id}", "CalculationUpdate", "200", "CalculationRead",
@@ -42,6 +43,8 @@ ROUTES = [
     ("post", "/users/register", "UserCreate", "201", "UserRead", {"409", "422"}),
     ("post", "/users/login", "UserLogin", "200", "Token", {"401", "422"}),
     ("get", "/users/me", None, "200", "UserRead", {"401"}),
+    ("patch", "/users/me", "ProfileUpdate", "200", "UserRead", {"401", "409", "422"}),
+    ("post", "/users/me/password", "PasswordChange", "200", "Message", {"400", "401", "422"}),
     ("get", "/users/{user_id}", None, "200", "UserRead", {"404", "422"}),
     ("get", "/users/{user_id}/calculations", None, "200", "UserCalculations",
      {"401", "404", "422"}),
@@ -75,17 +78,20 @@ def test_calculation_routes_and_users_me_require_a_token(spec):
     assert secured == {
         ("post", "/calculations"),
         ("get", "/calculations"),
+        ("get", "/calculations/stats"),
         ("get", "/calculations/{calculation_id}"),
         ("patch", "/calculations/{calculation_id}"),
         ("delete", "/calculations/{calculation_id}"),
         ("get", "/users/me"),
+        ("patch", "/users/me"),
+        ("post", "/users/me/password"),
         ("get", "/users/{user_id}/calculations"),
     }
 
 
 def test_no_response_schema_exposes_a_password(spec):
     schemas = spec["components"]["schemas"]
-    for name in ("UserRead", "Token", "UserCalculations"):
+    for name in ("UserRead", "Token", "UserCalculations", "Message", "CalculationStats"):
         assert not any("password" in prop for prop in schemas[name]["properties"])
 
 

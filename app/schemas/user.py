@@ -134,3 +134,60 @@ class UserCalculations(UserRead):
 
     calculation_count: int
     calculations: list[CalculationRead]
+
+
+# ----- Profile and password change (final project) ---------------------------
+
+
+class ProfileUpdate(BaseModel):
+    """Body of PATCH /users/me: a new username, a new email, or both."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    username: str | None = Field(
+        default=None, min_length=3, max_length=50, pattern=USERNAME_PATTERN
+    )
+    email: EmailStr | None = None
+
+    @field_validator("username", "email")
+    @classmethod
+    def lowercase(cls, value: str | None) -> str | None:
+        return value.lower() if value is not None else None
+
+    @model_validator(mode="after")
+    def check_not_empty(self) -> "ProfileUpdate":
+        if self.username is None and self.email is None:
+            raise ValueError("give a new username, email or both")
+        return self
+
+
+class PasswordChange(BaseModel):
+    """Body of POST /users/me/password.
+
+    The current password proves it's really the account owner (a stolen,
+    still-valid token alone isn't enough). The new password must follow the
+    same strength rules as registration and differ from the current one.
+    """
+
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=PASSWORD_MIN_LENGTH)
+    confirm_password: str | None = None
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_strength(cls, value: str) -> str:
+        return check_password_strength(value)
+
+    @model_validator(mode="after")
+    def check_new_password(self) -> "PasswordChange":
+        if self.confirm_password is not None and self.confirm_password != self.new_password:
+            raise ValueError("passwords do not match")
+        if self.new_password == self.current_password:
+            raise ValueError("new password must be different from the current password")
+        return self
+
+
+class Message(BaseModel):
+    """A plain confirmation, e.g. ``{"detail": "Password changed..."}``."""
+
+    detail: str

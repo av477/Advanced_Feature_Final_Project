@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, String, Uuid, func, select
+from sqlalchemy import DateTime, Integer, String, Uuid, func, select, text
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from app.database import Base
@@ -24,6 +24,12 @@ class User(Base):
     # Set by the database at insert time, stored with its time zone.
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    # Copied into every login token ("ver" claim). Changing the password adds
+    # 1, so every token issued before the change stops working: the user (and
+    # anyone who stole an old token) has to log in again.
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
     )
 
     # A user's saved calculations, oldest first. passive_deletes lets the

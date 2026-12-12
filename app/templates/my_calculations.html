@@ -31,6 +31,17 @@
         .buttons button { width: auto; padding: 10px 16px; }
         button.secondary { background: transparent; color: var(--accent); }
         .table-wrap { overflow-x: auto; }
+        /* Summary (Report/History) tiles */
+        .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+        .tile { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+        .tile .label { color: var(--muted); font-size: 0.8rem; font-weight: 600; }
+        .tile .value { font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; }
+        #stat-by-type { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 10px 0 0; }
+        #stat-by-type li {
+            padding: 3px 10px; border-radius: 999px; background: var(--bg);
+            border: 1px solid var(--border); font-size: 0.85rem;
+        }
+        #stat-by-type li.zero { color: var(--muted); }
     </style>
 
     <h1>My calculations</h1>
@@ -64,6 +75,8 @@
                             <option value="Sub">Sub (a − b)</option>
                             <option value="Multiply">Multiply (a × b)</option>
                             <option value="Divide">Divide (a ÷ b)</option>
+                            <option value="Power">Power (a ^ b)</option>
+                            <option value="Modulus">Modulus (a mod b)</option>
                         </select>
                     </div>
                     <button id="add-button" type="submit">Add</button>
@@ -83,6 +96,20 @@
                     <tbody></tbody>
                 </table>
             </div>
+        </section>
+
+        <!-- Report / History: GET /calculations/stats -->
+        <section id="stats">
+            <h2>Summary</h2>
+            <div class="tiles">
+                <div class="tile"><div class="label">Total</div><div class="value" id="stat-total">0</div></div>
+                <div class="tile"><div class="label">Most used</div><div class="value" id="stat-most-used">—</div></div>
+                <div class="tile"><div class="label">Average a</div><div class="value" id="stat-avg-a">—</div></div>
+                <div class="tile"><div class="label">Average b</div><div class="value" id="stat-avg-b">—</div></div>
+                <div class="tile"><div class="label">Average result</div><div class="value" id="stat-avg-result">—</div></div>
+                <div class="tile"><div class="label">Last calculation</div><div class="value" id="stat-last">—</div></div>
+            </div>
+            <ul id="stat-by-type" aria-label="Calculations per operation"></ul>
         </section>
 
         <!-- Read -->
@@ -128,8 +155,10 @@
 
 {% block script %}
 <script>
-    const OPERATIONS = ["Add", "Sub", "Multiply", "Divide"];
-    const SYMBOLS = { Add: "+", Sub: "−", Multiply: "×", Divide: "÷" };
+    const OPERATIONS = ["Add", "Sub", "Multiply", "Divide", "Power", "Modulus"];
+    const SYMBOLS = {
+        Add: "+", Sub: "−", Multiply: "×", Divide: "÷", Power: "^", Modulus: "mod",
+    };
     // A plain decimal number, optionally with an exponent: 10, -2.5, .5, 1e3.
     const NUMBER_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
 
@@ -196,6 +225,18 @@
         if (b === null) return null;
         if (type === "Divide" && b === 0) {
             invalid(bInput, "Cannot divide by zero");
+            return null;
+        }
+        if (type === "Modulus" && b === 0) {
+            invalid(bInput, "Cannot take the modulus by zero");
+            return null;
+        }
+        if (type === "Power" && a === 0 && b < 0) {
+            invalid(bInput, "Cannot raise 0 to a negative power");
+            return null;
+        }
+        if (type === "Power" && a < 0 && !Number.isInteger(b)) {
+            invalid(bInput, "A negative number can only be raised to a whole-number power");
             return null;
         }
         return { a, b };
@@ -273,6 +314,43 @@
         return row;
     }
 
+    // ----- Summary (Report/History) --------------------------------------------
+
+    // Averages can have many decimals; show at most 4 (2.3333 not 2.3333333333).
+    function formatAverage(value) {
+        return value === null ? "—" : String(Number(value.toFixed(4)));
+    }
+
+    function renderStats(stats) {
+        document.getElementById("stat-total").textContent = stats.total;
+        document.getElementById("stat-most-used").textContent = stats.most_used_type || "—";
+        document.getElementById("stat-avg-a").textContent = formatAverage(stats.average_a);
+        document.getElementById("stat-avg-b").textContent = formatAverage(stats.average_b);
+        document.getElementById("stat-avg-result").textContent = formatAverage(stats.average_result);
+        document.getElementById("stat-last").textContent =
+            stats.last_calculation_at ? formatTime(stats.last_calculation_at) : "—";
+
+        const items = Object.entries(stats.by_type).map(([type, count]) => {
+            const item = document.createElement("li");
+            item.dataset.type = type;
+            item.className = count === 0 ? "zero" : "";
+            item.textContent = `${type}: ${count}`;
+            return item;
+        });
+        document.getElementById("stat-by-type").replaceChildren(...items);
+        // Lets the browser tests know the summary has arrived.
+        document.getElementById("stats").dataset.loaded = "true";
+    }
+
+    async function loadStats() {
+        const { response, body } = await api("GET", "/calculations/stats");
+        if (response.ok) {
+            renderStats(body);
+        } else if (response.status !== 401) {
+            serverError(body);
+        }
+    }
+
     async function loadCalculations() {
         try {
             const { response, body } = await api("GET", "/calculations");
@@ -284,6 +362,9 @@
             loginRequired.hidden = true;
             tableBody.replaceChildren(...body.map(renderRow));
             empty.hidden = body.length > 0;
+            // Every Add, Edit and Delete reloads the list, so the summary
+            // is refreshed after each change too.
+            await loadStats();
         } catch (err) {
             unreachable();
         }

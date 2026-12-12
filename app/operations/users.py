@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.auth.security import hash_password, verify_password
 from app.models import User
-from app.schemas import UserCreate
+from app.schemas import ProfileUpdate, UserCreate
 
 
 class DuplicateUserError(Exception):
@@ -78,3 +78,42 @@ def authenticate_user(db: Session, login: str, password: str) -> User | None:
     if user is None or not verify_password(password, user.password_hash):
         return None
     return user
+
+
+# ----- Profile and password change (final project) ---------------------------
+
+
+class WrongPasswordError(Exception):
+    """Raised when the current password given for a password change is wrong."""
+
+
+def update_profile(db: Session, user: User, changes: ProfileUpdate) -> User:
+    """Change the username and/or email. Raises DuplicateUserError if taken.
+
+    Like registration, the UNIQUE constraints decide what "taken" means, so
+    two people racing for the same name can't both get it.
+    """
+    if changes.username is not None:
+        user.username = changes.username
+    if changes.email is not None:
+        user.email = changes.email
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()  # also restores the old values on ``user``
+        raise DuplicateUserError("Username or email already registered") from exc
+    db.refresh(user)
+    return user
+
+
+def change_password(db: Session, user: User, current_password: str, new_password: str) -> None:
+    """Check the current password, store a hash of the new one, and log out
+    every existing session by bumping ``token_version``.
+
+    Raises WrongPasswordError if ``current_password`` doesn't match.
+    """
+    if not verify_password(current_password, user.password_hash):
+        raise WrongPasswordError("Current password is incorrect")
+    user.password_hash = hash_password(new_password)
+    user.token_version += 1
+    db.commit()

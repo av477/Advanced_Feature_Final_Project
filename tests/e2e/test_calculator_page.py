@@ -19,7 +19,14 @@ def test_page_loads(page: Page, server_url):
     expect(page).to_have_title("Calculator")
     expect(page.locator("h1")).to_have_text("Calculator")
     expect(page.locator("#type option")).to_have_text(
-        ["Add (a + b)", "Sub (a − b)", "Multiply (a × b)", "Divide (a ÷ b)"]
+        [
+            "Add (a + b)",
+            "Sub (a − b)",
+            "Multiply (a × b)",
+            "Divide (a ÷ b)",
+            "Power (a ^ b)",
+            "Modulus (a mod b)",
+        ]
     )
 
 

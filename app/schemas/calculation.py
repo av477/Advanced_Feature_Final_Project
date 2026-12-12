@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, FiniteFloat, field_validator, model_validator
 
-from app.calculations.types import CalculationType
+from app.calculations.types import ZERO_DIVISOR_TYPES, CalculationType
 
 
 class CalculationBase(BaseModel):
@@ -29,8 +29,13 @@ class CalculationBase(BaseModel):
 
     @model_validator(mode="after")
     def check_divisor(self) -> "CalculationBase":
-        if self.type is CalculationType.DIVIDE and self.b == 0:
-            raise ValueError("b must not be zero for Divide")
+        """b is the divisor for Divide and Modulus, so it can't be zero.
+
+        (Power's rules, such as 0 to a negative power, depend on both numbers
+        and are checked by the model when the result is computed.)
+        """
+        if self.type in ZERO_DIVISOR_TYPES and self.b == 0:
+            raise ValueError(f"b must not be zero for {self.type.value}")
         return self
 
 
@@ -75,3 +80,21 @@ class CalculationRead(BaseModel):
     result: float
     created_at: datetime
     updated_at: datetime
+
+
+class CalculationStats(BaseModel):
+    """Usage report for the logged-in user (GET /calculations/stats).
+
+    The averages and dates are ``null`` while the user has no calculations.
+    """
+
+    total: int
+    # Every type is listed, with 0 for the ones never used.
+    by_type: dict[str, int]
+    # The type used most often; ties go to the type listed first. None if total is 0.
+    most_used_type: CalculationType | None
+    average_a: float | None
+    average_b: float | None
+    average_result: float | None
+    first_calculation_at: datetime | None
+    last_calculation_at: datetime | None

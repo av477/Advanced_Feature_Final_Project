@@ -32,7 +32,7 @@ def test_factory_accepts_string_value(calculation_type, expected_class):
     assert Calculation.subclass_for(calculation_type.value) is expected_class
 
 
-@pytest.mark.parametrize("bad_type", ["Power", "add", "", None, 42])
+@pytest.mark.parametrize("bad_type", ["Root", "add", "", None, 42])
 def test_factory_rejects_unknown_type(bad_type):
     with pytest.raises(CalculationError, match="Unsupported calculation type"):
         Calculation.create(bad_type, 1, 2)

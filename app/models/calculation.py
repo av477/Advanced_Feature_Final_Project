@@ -1,12 +1,14 @@
 """Polymorphic SQLAlchemy models for calculations.
 
-All four kinds of calculation live in ONE table, ``calculations``
+All six kinds of calculation live in ONE table, ``calculations``
 (single-table inheritance). The ``type`` column says which kind each row is:
 
     type = "Add"       ->  Addition
     type = "Sub"       ->  Subtraction
     type = "Multiply"  ->  Multiplication
     type = "Divide"    ->  Division
+    type = "Power"     ->  Power        (a ** b)
+    type = "Modulus"   ->  Modulus      (a mod b)
 
 Because ``type`` is the ``polymorphic_on`` (discriminator) column, SQLAlchemy
 reads it when loading a row and builds the matching subclass automatically.
@@ -38,13 +40,14 @@ from sqlalchemy import (
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
-from app.calculations.types import CalculationError, CalculationType
+from app.calculations.types import CalculationError, CalculationType, ZERO_DIVISOR_TYPES
 from app.database import Base
 
 if TYPE_CHECKING:  # pragma: no cover - only for type checkers
     from app.models.user import User
 
 _ALLOWED_TYPES = ", ".join(f"'{member.value}'" for member in CalculationType)
+_ZERO_DIVISOR_TYPES = ", ".join(f"'{member.value}'" for member in ZERO_DIVISOR_TYPES)
 
 # The symbol shown for each type in ``Calculation.expression``.
 SYMBOLS = {
@@ -52,6 +55,8 @@ SYMBOLS = {
     CalculationType.SUB.value: "-",
     CalculationType.MULTIPLY.value: "*",
     CalculationType.DIVIDE.value: "/",
+    CalculationType.POWER.value: "^",
+    CalculationType.MODULUS.value: "%",
 }
 
 
@@ -70,9 +75,10 @@ class Calculation(Base):
     __table_args__ = (
         CheckConstraint(f"type IN ({_ALLOWED_TYPES})", name="ck_calculations_type"),
         # A second guard behind Pydantic: the database refuses to store a
-        # division by zero even if someone inserts it with raw SQL.
+        # division or modulus by zero even if someone inserts it with raw SQL.
         CheckConstraint(
-            "NOT (type = 'Divide' AND b = 0)", name="ck_calculations_no_zero_divisor"
+            f"NOT (type IN ({_ZERO_DIVISOR_TYPES}) AND b = 0)",
+            name="ck_calculations_no_zero_divisor",
         ),
         # Speeds up "this user's calculations, oldest first": PostgreSQL can
         # find the user's rows and read them already in created_at order.
@@ -212,3 +218,37 @@ class Division(Calculation):
         if b == 0:
             raise CalculationError("Cannot divide by zero")
         return a / b
+
+
+class Power(Calculation):
+    """a raised to the power b, e.g. 2 ^ 10 = 1024."""
+
+    __mapper_args__ = {"polymorphic_identity": CalculationType.POWER.value}
+
+    def _apply(self, a: float, b: float) -> float:
+        if a == 0 and b < 0:
+            # 0 ** -1 would mean 1 / 0.
+            raise CalculationError("Cannot raise 0 to a negative power")
+        if a < 0 and not float(b).is_integer():
+            # e.g. (-8) ** 0.5 is not a real number.
+            raise CalculationError(
+                "A negative number can only be raised to a whole-number power"
+            )
+        # math.pow raises OverflowError for huge results; compute() turns that
+        # into "Result is too large to store".
+        return math.pow(a, b)
+
+
+class Modulus(Calculation):
+    """The remainder of a divided by b, e.g. 17 % 5 = 2.
+
+    Uses Python's ``%``: the result always has the same sign as ``b``
+    (so -7 % 3 = 2 and 7 % -3 = -2).
+    """
+
+    __mapper_args__ = {"polymorphic_identity": CalculationType.MODULUS.value}
+
+    def _apply(self, a: float, b: float) -> float:
+        if b == 0:
+            raise CalculationError("Cannot take the modulus by zero")
+        return a % b

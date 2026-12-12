@@ -91,11 +91,19 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
+      # Changes once a day, so the cached "apt-get upgrade" layer is rebuilt
+      # daily and the image always has the latest Debian security fixes.
+      - name: Set apt cache-bust date
+        run: echo "APT_CACHE_BUST=$(date -u +%Y-%m-%d)" >> "$GITHUB_ENV"
+
       - uses: docker/build-push-action@v6
         name: Build image for scanning
         with:
           context: .
           load: true
+          pull: true
+          build-args: |
+            APT_CACHE_BUST=${{ env.APT_CACHE_BUST }}
           tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

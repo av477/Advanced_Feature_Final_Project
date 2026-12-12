@@ -163,7 +163,7 @@ def test_no_token_stores_nothing(client, db_session, user_id):
         ({"b": 2, "type": "Add"}, ["body", "a"], "Field required"),
         ({"a": "abc", "b": 2, "type": "Add"}, ["body", "a"], "valid number"),
         ({"a": 1, "b": None, "type": "Add"}, ["body", "b"], "valid number"),
-        ({"a": 1, "b": 2, "type": "Power"}, ["body", "type"], "Input should be"),
+        ({"a": 1, "b": 2, "type": "Root"}, ["body", "type"], "Input should be"),
         ({"a": 1, "b": 2}, ["body", "type"], "Field required"),
         ({"a": 1, "b": 0, "type": "Divide"}, ["body"], "b must not be zero"),
     ],

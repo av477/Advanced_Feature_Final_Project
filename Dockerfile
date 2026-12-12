@@ -13,7 +13,12 @@ RUN groupadd --system app && useradd --system --gid app --home /app app
 # Install every Debian security fix released since the base image was built
 # (e.g. zlib1g, libzstd1), so the Trivy scan in CI doesn't fail on OS packages
 # that already have a fixed version.
-RUN apt-get update \
+# CI passes today's date as APT_CACHE_BUST: without it the build cache would
+# keep reusing an old copy of this layer and never pick up newer fixes
+# (e.g. libc6 / libc-bin for CVE-2026-136270, fixed in 2.41-12+deb13u6).
+ARG APT_CACHE_BUST=""
+RUN echo "apt cache bust: ${APT_CACHE_BUST}" \
+    && apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
