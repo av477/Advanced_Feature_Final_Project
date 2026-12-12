@@ -86,6 +86,7 @@ def test_real_time_zones_are_accepted(name):
         "Mars/Olympus_Mons",
         "america/new_york",                 # names are case-sensitive
         "localtime",                        # a file on some systems, not a zone name
+        "posixrules",                       # likewise (Debian /usr/share/zoneinfo)
         "../../etc/passwd",
         "UTC'; DROP TABLE users; --",
     ],

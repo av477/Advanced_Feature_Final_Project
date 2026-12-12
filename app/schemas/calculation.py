@@ -2,9 +2,9 @@
 
 from datetime import date, datetime
 from functools import lru_cache
+from importlib.resources import files
 from typing import Annotated, Any
 from uuid import UUID
-from zoneinfo import available_timezones
 
 from pydantic import (
     AfterValidator,
@@ -116,15 +116,18 @@ DAILY_STATS_MAX_DAYS = 366
 
 @lru_cache(maxsize=1)
 def _known_timezones() -> frozenset[str]:
-    return frozenset(available_timezones())
+    # The official IANA list shipped with the tzdata package. Not
+    # zoneinfo.available_timezones(): on Linux that also scans
+    # /usr/share/zoneinfo, where files such as "localtime" and "posixrules"
+    # would pass as zone names, so the result would differ between machines.
+    zones = files("tzdata").joinpath("zones").read_text(encoding="utf-8")
+    return frozenset(zones.split())
 
 
 def check_timezone(value: str) -> str:
     """Accept only a real IANA time zone name such as "America/New_York".
 
     The name is passed to PostgreSQL, so anything else is refused here first.
-    (Checking the official list, not just ``ZoneInfo(value)``, also refuses
-    names that are only files on this machine, such as "localtime".)
     """
     if value not in _known_timezones():
         raise ValueError(f"unknown time zone: {value!r}")
