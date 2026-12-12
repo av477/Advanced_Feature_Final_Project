@@ -4,7 +4,7 @@
 {% block main_class %}wide{% endblock %}
 
 {% block content %}
-    <style>
+    <style nonce="{{ request.state.csp_nonce }}">
         .row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 12px; align-items: end; }
         .row button { margin-top: 0; width: auto; padding: 10px 16px; }
         @media (max-width: 600px) {
@@ -42,6 +42,23 @@
             border: 1px solid var(--border); font-size: 0.85rem;
         }
         #stat-by-type li.zero { color: var(--muted); }
+        /* Charts (drawn as SVG by renderTypeChart / renderDailyChart) */
+        .charts { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; margin-top: 12px; }
+        @media (max-width: 760px) { .charts { grid-template-columns: 1fr; } }
+        .chart-card { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+        .chart-card figcaption {
+            display: flex; justify-content: space-between; align-items: center; gap: 8px;
+            color: var(--muted); font-size: 0.85rem; font-weight: 600; margin-bottom: 6px;
+        }
+        .chart-card select { width: auto; padding: 4px 6px; font-size: 0.85rem; margin: 0; }
+        .chart { display: block; width: 100%; height: auto; }
+        .chart .bar { fill: var(--accent); }
+        .chart .bar:hover { opacity: 0.75; }
+        .chart .track { fill: var(--bg); }
+        .chart .axis { stroke: var(--border); stroke-width: 1; }
+        .chart text { fill: var(--muted); font-size: 11px; }
+        .chart text.count { fill: var(--text); font-weight: 600; }
+        .chart-note { margin: 6px 0 0; color: var(--muted); font-size: 0.8rem; }
     </style>
 
     <h1>My calculations</h1>
@@ -110,6 +127,26 @@
                 <div class="tile"><div class="label">Last calculation</div><div class="value" id="stat-last">—</div></div>
             </div>
             <ul id="stat-by-type" aria-label="Calculations per operation"></ul>
+
+            <!-- Charts: by_type from /calculations/stats, days from /calculations/stats/daily -->
+            <div class="charts">
+                <figure class="chart-card">
+                    <figcaption><span>Per operation</span></figcaption>
+                    <svg id="chart-by-type" class="chart" role="img" aria-label="Calculations per operation"></svg>
+                </figure>
+                <figure class="chart-card">
+                    <figcaption>
+                        <span id="chart-daily-title">Per day</span>
+                        <select id="chart-days" aria-label="Chart period">
+                            <option value="7">Last 7 days</option>
+                            <option value="30" selected>Last 30 days</option>
+                            <option value="90">Last 90 days</option>
+                        </select>
+                    </figcaption>
+                    <svg id="chart-daily" class="chart" role="img" aria-label="Calculations per day"></svg>
+                    <p id="chart-daily-note" class="chart-note"></p>
+                </figure>
+            </div>
         </section>
 
         <!-- Read -->
@@ -154,7 +191,7 @@
 {% endblock %}
 
 {% block script %}
-<script>
+<script nonce="{{ request.state.csp_nonce }}">
     const OPERATIONS = ["Add", "Sub", "Multiply", "Divide", "Power", "Modulus"];
     const SYMBOLS = {
         Add: "+", Sub: "−", Multiply: "×", Divide: "÷", Power: "^", Modulus: "mod",
@@ -338,18 +375,158 @@
             return item;
         });
         document.getElementById("stat-by-type").replaceChildren(...items);
-        // Lets the browser tests know the summary has arrived.
-        document.getElementById("stats").dataset.loaded = "true";
+        renderTypeChart(stats.by_type);
+    }
+
+    // ----- Charts (plain SVG, no library) --------------------------------------
+
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    // The browser's time zone, so "per day" matches the user's calendar.
+    let timeZone = "UTC";
+    try {
+        timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch (err) { /* very old browser: keep UTC */ }
+
+    function svgElement(name, attributes = {}, text = null) {
+        const element = document.createElementNS(SVG_NS, name);
+        for (const [key, value] of Object.entries(attributes)) {
+            element.setAttribute(key, value);
+        }
+        if (text !== null) element.textContent = text;
+        return element;
+    }
+
+    function withTooltip(element, text) {
+        element.appendChild(svgElement("title", {}, text));
+        return element;
+    }
+
+    function plural(count, word) {
+        return `${count} ${word}${count === 1 ? "" : "s"}`;
+    }
+
+    // Horizontal bars, one per operation, scaled to the most used one.
+    function renderTypeChart(byType) {
+        const svg = document.getElementById("chart-by-type");
+        const entries = Object.entries(byType);
+        const rowHeight = 24, labelWidth = 70, countWidth = 36, width = 320;
+        const barSpace = width - labelWidth - countWidth;
+        const max = Math.max(1, ...entries.map(([, count]) => count));
+        const total = entries.reduce((sum, [, count]) => sum + count, 0);
+
+        svg.setAttribute("viewBox", `0 0 ${width} ${entries.length * rowHeight}`);
+        svg.setAttribute("aria-label",
+            "Calculations per operation: " + entries.map(([t, c]) => `${t} ${c}`).join(", "));
+        const shapes = [];
+        entries.forEach(([type, count], index) => {
+            const y = index * rowHeight;
+            const barWidth = count === 0 ? 0 : Math.max(2, (count / max) * barSpace);
+            const percent = total === 0 ? 0 : Math.round((count / total) * 100);
+            shapes.push(svgElement("text", { x: 0, y: y + 16 }, type));
+            shapes.push(svgElement("rect", {
+                class: "track", x: labelWidth, y: y + 5, width: barSpace, height: 14, rx: 3,
+            }));
+            shapes.push(withTooltip(svgElement("rect", {
+                class: "bar", x: labelWidth, y: y + 5, width: barWidth, height: 14, rx: 3,
+                "data-type": type, "data-count": count,
+            }), `${type}: ${plural(count, "calculation")} (${percent}%)`));
+            shapes.push(svgElement("text", {
+                class: "count", x: width - countWidth + 6, y: y + 16,
+            }, String(count)));
+        });
+        svg.replaceChildren(...shapes);
+    }
+
+    // "2026-12-12" -> "Dec 12", read as a calendar day (no time zone shift).
+    function formatDay(isoDay, options = { month: "short", day: "numeric" }) {
+        const [year, month, day] = isoDay.split("-").map(Number);
+        return new Date(year, month - 1, day).toLocaleDateString(undefined, options);
+    }
+
+    // Vertical bars, one per day, oldest on the left.
+    function renderDailyChart(data) {
+        const svg = document.getElementById("chart-daily");
+        const width = 600, height = 170, top = 16, bottom = 22, left = 4, right = 4;
+        const plotHeight = height - top - bottom;
+        const slot = (width - left - right) / data.daily.length;
+        const barWidth = Math.max(1, slot * 0.7);
+        const max = Math.max(1, ...data.daily.map((entry) => entry.count));
+        const busiest = data.daily.reduce((best, entry) => (entry.count > best.count ? entry : best));
+
+        svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+        svg.setAttribute("aria-label",
+            `Calculations per day, last ${data.days} days: ${data.total} in total`);
+        const shapes = [svgElement("line", {
+            class: "axis", x1: left, x2: width - right, y1: top + plotHeight, y2: top + plotHeight,
+        })];
+        data.daily.forEach((entry, index) => {
+            const barHeight = (entry.count / max) * plotHeight;
+            const x = left + index * slot + (slot - barWidth) / 2;
+            shapes.push(withTooltip(svgElement("rect", {
+                class: "bar", x, y: top + plotHeight - barHeight, width: barWidth, height: barHeight,
+                "data-day": entry.day, "data-count": entry.count,
+            }), `${formatDay(entry.day, { weekday: "short", month: "short", day: "numeric" })}: `
+                + plural(entry.count, "calculation")));
+        });
+        // Date labels under the first, middle and last bars only, so they never overlap.
+        const labelled = [...new Set([0, Math.floor((data.daily.length - 1) / 2), data.daily.length - 1])];
+        labelled.forEach((index, position) => {
+            const anchor = position === 0 ? "start" : position === labelled.length - 1 ? "end" : "middle";
+            const x = anchor === "start" ? left : anchor === "end" ? width - right
+                : left + index * slot + slot / 2;
+            shapes.push(svgElement("text", {
+                x, y: height - 6, "text-anchor": anchor,
+            }, formatDay(data.daily[index].day)));
+        });
+        shapes.push(svgElement("text", { x: left, y: 11 }, `max ${max}`));
+        svg.replaceChildren(...shapes);
+
+        document.getElementById("chart-daily-title").textContent = `Per day (${data.timezone})`;
+        document.getElementById("chart-daily-note").textContent = data.total === 0
+            ? `No calculations in the last ${data.days} days.`
+            : `${plural(data.total, "calculation")} in the last ${data.days} days; `
+              + `busiest day ${formatDay(busiest.day)} (${busiest.count}).`;
+    }
+
+    const chartDays = document.getElementById("chart-days");
+
+    async function fetchDaily() {
+        const url = (tz) => `/calculations/stats/daily?days=${chartDays.value}&tz=${encodeURIComponent(tz)}`;
+        let result = await api("GET", url(timeZone));
+        // The server doesn't know this zone name: fall back to UTC for good.
+        if (result.response.status === 422 && timeZone !== "UTC") {
+            timeZone = "UTC";
+            result = await api("GET", url(timeZone));
+        }
+        return result;
     }
 
     async function loadStats() {
-        const { response, body } = await api("GET", "/calculations/stats");
-        if (response.ok) {
-            renderStats(body);
-        } else if (response.status !== 401) {
-            serverError(body);
+        const [summary, daily] = await Promise.all([api("GET", "/calculations/stats"), fetchDaily()]);
+        for (const { response, body } of [summary, daily]) {
+            if (!response.ok) {
+                if (response.status !== 401) serverError(body);
+                return;
+            }
         }
+        renderStats(summary.body);
+        renderDailyChart(daily.body);
+        // Lets the browser tests know the summary and charts have arrived.
+        document.getElementById("stats").dataset.loaded = "true";
     }
+
+    chartDays.addEventListener("change", async () => {
+        try {
+            const { response, body } = await fetchDaily();
+            if (response.ok) {
+                renderDailyChart(body);
+            } else if (response.status !== 401) {
+                serverError(body);
+            }
+        } catch (err) {
+            unreachable();
+        }
+    });
 
     async function loadCalculations() {
         try {

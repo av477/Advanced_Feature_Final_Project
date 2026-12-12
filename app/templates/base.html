@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}{% endblock %}</title>
-    <style>
+    <style nonce="{{ request.state.csp_nonce }}">
         :root {
             --bg: #f4f6fa;
             --card: #ffffff;
@@ -118,7 +118,7 @@
     {% block content %}{% endblock %}
 </main>
 
-<script>
+<script nonce="{{ request.state.csp_nonce }}">
     // Shared helpers for the pages.
     const TOKEN_KEY = "access_token";
 

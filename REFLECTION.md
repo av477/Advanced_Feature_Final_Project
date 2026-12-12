@@ -223,6 +223,63 @@ every Add, Edit and Delete.
   password mattered for the front end, because the page treats every 401 as
   "your login is gone".
 
+## Beyond the requirements: charts and security
+
+After the three required features worked, I added two improvements that
+each extend something already there.
+
+### Charts on the Summary panel
+
+The Summary panel now has two charts: calculations per operation, and
+calculations per day for the last 7, 30 or 90 days. The per-day data comes
+from a new route, `GET /calculations/stats/daily`.
+
+- **Time zones turned out to be the real problem.** "Calculations per day"
+  sounds simple, but a day starts at a different moment in New York than on
+  the UTC clock of the database. A calculation made at 10 pm in New York is
+  already the next day in UTC. The page now sends the browser's time zone, and
+  PostgreSQL works out "today" and each day's boundaries in that zone. Because
+  the zone name ends up in SQL, the schema only accepts names from the
+  official IANA list; `ZoneInfo()` alone would also have accepted "localtime",
+  which is just a file on some machines. To test the time zones I used
+  `UTC-12` and `UTC+14`: they are 26 hours apart, so the same moment is
+  *always* on two different dates, and the test can't pass by luck.
+- **No chart library.** I drew the bars as SVG with about 100 lines of
+  JavaScript instead of loading Chart.js from a CDN. A CDN script would have
+  forced me to weaken the Content-Security-Policy described below, and the
+  charts only need bars, labels and tooltips.
+- **Keeping the query fast.** The date filter compares `created_at` directly
+  with a timestamp (midnight in the user's zone), instead of converting every
+  row's `created_at` to a date first. That way PostgreSQL can use the
+  `(user_id, created_at)` index to find just that range.
+
+### Rate limiting and security headers
+
+- **Rate limiting.** Without a limit, anyone could try thousands of passwords
+  against one account. Now 5 failed logins for an account (or 20 from one
+  address across all accounts) within 5 minutes give **429 Too Many
+  Requests** until the window has passed, even for the right password. The
+  same applies to wrong current passwords on the password form, and sign-ups
+  are limited to 10 per address per hour. Only *failures* count, so normal
+  users never notice it. I wrote a small sliding-window limiter instead of
+  adding a library, which let me unit test it with a fake clock ("wait five
+  minutes" takes no time at all).
+- **A lesson from the tests.** The first full test run after adding the limits
+  failed with hundreds of 429 errors: every test request comes from the same
+  test client "address", so the earlier tests used up the sign-up limit for
+  the later ones. The limiter was working. The fix was a fixture that resets
+  the counters before each test, plus higher per-address limits for the
+  browser-test server (all its requests come from `127.0.0.1`).
+- **Content-Security-Policy with nonces.** The CSP tells the browser to run
+  only scripts that carry a random *nonce*, a new value for every response.
+  The pages' own `<script>` tags carry it; a script injected through an XSS bug
+  can't, so the browser blocks it. A Playwright test proves this by injecting
+  a script and checking that it never ran. This only worked because the pages
+  had no inline `onclick=""` handlers or `style=""` attributes; a unit test now
+  checks every page for them, so a future change can't silently break a page.
+  The other headers forbid framing (clickjacking), MIME sniffing and caching
+  of login answers.
+
 ## The foundation: complete BREAD functionality (Assignment 14)
 
 In Assignment 14 I extended my Assignment 13 project (JWT registration and
@@ -314,7 +371,11 @@ Two details mattered:
 - **Migrations instead of `create_all()`.** The schema is created and changed
   only by Alembic, both locally and in CI. CI also runs `alembic check`, which
   fails if a model was changed without a matching migration. This catches a
-  mistake that would otherwise only show up after deployment.
+  mistake that would otherwise only show up after deployment. The final project
+  needed two new migrations (`0002` for Power and Modulus, `0003` for
+  `users.token_version`). I documented how to apply, inspect, undo and create
+  migrations in a "Database migrations (Alembic)" section of the README, so
+  anyone with an older copy of the database knows to run `alembic upgrade head`.
 
 ### The CI/CD pipeline
 
@@ -338,6 +399,17 @@ Every push runs the GitHub Actions workflow:
   image. The Dockerfile runs `apt-get upgrade` so the image includes the latest
   Debian security fixes, and the scan only fails on problems that already have
   a fix available.
+- **The build cache can hide security fixes.** Later, Trivy failed on two HIGH
+  findings in `libc6` and `libc-bin` (CVE-2026-136270): the image had glibc
+  `2.41-12+deb13u5`, but Debian had already released the fix in `deb13u6`.
+  The Dockerfile already ran `apt-get upgrade`, so at first this made no sense.
+  The cause was CI's Docker layer cache (`cache-from: type=gha`): the
+  `apt-get upgrade` layer was reused from an older build, so the upgrade never
+  actually ran again. I fixed it by passing the current date as a build
+  argument (`APT_CACHE_BUST`) that the upgrade step uses, so that layer is
+  rebuilt once a day, and by setting `pull: true` so CI always starts from the
+  newest `python:3.12-slim` base image. Lesson: a cached layer is a snapshot of
+  the past, and for security updates "cached" can mean "out of date".
 - **Least privilege in the container.** The app runs as an unprivileged `app`
   user, not root, and has a `HEALTHCHECK` that calls `/health`, so Docker can
   tell when the app is actually ready.
@@ -376,8 +448,10 @@ Every push runs the GitHub Actions workflow:
 
 ## Results
 
-- **496 unit and integration tests** and **120 Playwright browser tests** pass
-  (up from 348 and 69 in Assignment 14), with 99 % code coverage.
+- **597 unit and integration tests** and **140 Playwright browser tests** pass
+  (up from 348 and 69 in Assignment 14), with 99 % code coverage. Of these,
+  101 unit and integration tests and 20 browser tests cover the charts, rate
+  limiting and security headers.
 - `alembic check` confirms the models and migrations match.
 - CI runs all three test suites, requires at least 90 % coverage, scans the
   Docker image with Trivy, and pushes it to Docker Hub from `main`.
@@ -386,7 +460,10 @@ Every push runs the GitHub Actions workflow:
 
 - Add more operation types the same way, such as square root or logarithm.
 - Add a "forgot password" flow by email, and let users delete their account.
-- Add charts and a date range (for example "this month") to the Summary panel.
+- Let the user pick any date range for the charts (for example "last month"),
+  not only the last 7, 30 or 90 days.
+- Keep the rate-limit counters in Redis, so they survive a restart and work
+  with several app processes.
 - Allow changing the operation type when editing (this needs care because each
   type is a different SQLAlchemy subclass in single-table inheritance).
 - Add a `PUT` route for full replacement alongside `PATCH`.
