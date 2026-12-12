@@ -9,18 +9,18 @@ The work is split in two so each half can be tested on its own:
   tests cover every rule with hand-made rows.
 """
 
-from collections.abc import Iterable
-from datetime import datetime
+from collections.abc import Iterable, Mapping
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import NamedTuple
 from uuid import UUID
 
-from sqlalchemy import Numeric, cast, func, select
+from sqlalchemy import DateTime, Numeric, Select, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.calculations.types import CalculationType
 from app.models import Calculation
-from app.schemas import CalculationStats
+from app.schemas import CalculationStats, DailyCount, DailyStats
 
 
 class TypeSummary(NamedTuple):
@@ -96,3 +96,52 @@ def calculation_stats(db: Session, user_id: UUID) -> CalculationStats:
         .group_by(Calculation.type)
     )
     return summarize(TypeSummary(*row) for row in db.execute(query))
+
+
+# ----- Daily activity (charts) ----------------------------------------------
+
+
+def fill_days(counts: Mapping[date, int], last_day: date, days: int) -> list[DailyCount]:
+    """One entry per day from ``days - 1`` days before ``last_day`` up to it,
+    oldest first, with 0 for every day missing from ``counts``."""
+    first_day = last_day - timedelta(days=days - 1)
+    return [
+        DailyCount(day=day, count=counts.get(day, 0))
+        for day in (first_day + timedelta(days=offset) for offset in range(days))
+    ]
+
+
+def daily_query(user_id: UUID, tz: str, first_day: date) -> Select:
+    """Calculations per local day in ``tz``, from the start of ``first_day`` on.
+
+    The WHERE clause compares ``created_at`` itself with a timestamp, so
+    PostgreSQL can use the ``(user_id, created_at)`` index for the range and
+    count the rows without reading the table (index-only scan).
+    """
+    # Midnight at the start of first_day in the user's zone, as a timestamptz.
+    start = func.timezone(tz, cast(first_day, DateTime(timezone=False)))
+    local_day = func.date(func.timezone(tz, Calculation.created_at))
+    return (
+        select(local_day, func.count())
+        .where(Calculation.user_id == user_id, Calculation.created_at >= start)
+        .group_by(local_day)
+    )
+
+
+def daily_stats(db: Session, user_id: UUID, days: int, tz: str) -> DailyStats:
+    """Calculations per day for the last ``days`` days, in time zone ``tz``.
+
+    "Today" and the day boundaries are taken in the user's time zone, so a
+    calculation made at 11 pm in New York counts for that day, not the next
+    UTC day. ``tz`` must already be a valid name (the schema checks it).
+    """
+    today = db.scalar(select(func.date(func.timezone(tz, func.now()))))
+    first_day = today - timedelta(days=days - 1)
+    counts = {day: count for day, count in db.execute(daily_query(user_id, tz, first_day))}
+    daily = fill_days(counts, today, days)
+    return DailyStats(
+        days=days,
+        timezone=tz,
+        total=sum(entry.count for entry in daily),
+        daily=daily,
+    )

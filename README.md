@@ -12,6 +12,11 @@ API, front end and tests:
 3. **Report/History:** a Summary panel with your usage statistics (total
    calculations, count per operation, averages, most used, last calculation).
 
+Beyond the requirements it also has **charts** of your activity, **rate
+limiting** against password guessing, and strict **security headers** (a
+Content-Security-Policy with per-request nonces). See
+[Beyond the requirements](#beyond-the-requirements-charts-and-security).
+
 Data is stored in PostgreSQL,
 the front end is plain HTML and JavaScript, and the project is tested with
 pytest (unit and integration) and Playwright (browser end-to-end tests).
@@ -28,15 +33,17 @@ pytest (unit and integration) and Playwright (browser end-to-end tests).
 2. [Advanced feature 1: Power and Modulus](#advanced-feature-1-power-and-modulus)
 3. [Advanced feature 2: User profile and password change](#advanced-feature-2-user-profile-and-password-change)
 4. [Advanced feature 3: Report/History (usage statistics)](#advanced-feature-3-reporthistory-usage-statistics)
-5. [Tech stack](#tech-stack)
-6. [Project structure](#project-structure)
-7. [Run the app with Docker (recommended)](#run-the-app-with-docker-recommended)
-8. [Run the app without Docker](#run-the-app-without-docker)
-9. [Using the app](#using-the-app)
-10. [API reference](#api-reference)
-11. [Running the tests](#running-the-tests)
-12. [CI/CD with GitHub Actions and Docker Hub](#cicd-with-github-actions-and-docker-hub)
-13. [Troubleshooting](#troubleshooting)
+5. [Beyond the requirements: charts and security](#beyond-the-requirements-charts-and-security)
+6. [Tech stack](#tech-stack)
+7. [Project structure](#project-structure)
+8. [Run the app with Docker (recommended)](#run-the-app-with-docker-recommended)
+9. [Run the app without Docker](#run-the-app-without-docker)
+10. [Database migrations (Alembic)](#database-migrations-alembic)
+11. [Using the app](#using-the-app)
+12. [API reference](#api-reference)
+13. [Running the tests](#running-the-tests)
+14. [CI/CD with GitHub Actions and Docker Hub](#cicd-with-github-actions-and-docker-hub)
+15. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -64,7 +71,12 @@ pytest (unit and integration) and Playwright (browser end-to-end tests).
   operation types). The server checks everything again.
 - **Profile page** (new): change your username and/or email, or your password.
 - **Summary panel** (new) on My calculations: your usage statistics, refreshed
-  after every Add, Edit and Delete.
+  after every Add, Edit and Delete, with **charts** per operation and per day.
+- **Rate limiting** (new): 5 failed logins per account (20 per IP address)
+  within 5 minutes, 5 wrong current passwords on the password form, and 10
+  new accounts per IP address per hour; then **429 Too Many Requests**.
+- **Security headers** (new): a strict Content-Security-Policy, no framing,
+  no MIME sniffing, no referrer, and no caching of login answers.
 
 ## Advanced feature 1: Power and Modulus
 
@@ -194,6 +206,117 @@ curl -s http://localhost:8000/calculations/stats -H "Authorization: Bearer $TOKE
 | Route | `GET /calculations/stats`, declared before `/calculations/{calculation_id}` so "stats" isn't read as an id |
 | Front end | Summary panel in `app/templates/my_calculations.html` |
 
+## Beyond the requirements: charts and security
+
+Two additions on top of the required features, each with unit, integration
+and Playwright tests.
+
+### Charts on the Summary panel
+
+Below the Summary tiles, **My calculations** draws two charts:
+
+- **Per operation:** a horizontal bar for each operation, scaled to the most
+  used one, with the count next to it.
+- **Per day:** one bar per day for the last **7, 30 or 90 days** (a dropdown),
+  with a line such as "12 calculations in the last 30 days; busiest day Dec 9 (5)".
+
+Hovering over a bar shows a tooltip ("Tue, Dec 9: 5 calculations"), and each
+chart has a text description for screen readers. Both charts refresh after
+every Add, Edit and Delete.
+
+The charts are drawn as **plain SVG with a few lines of JavaScript**, not a
+chart library: nothing is loaded from another site, so the strict
+Content-Security-Policy below can stay strict.
+
+The per-day numbers come from a new route:
+
+```bash
+curl -s "http://localhost:8000/calculations/stats/daily?days=7&tz=America/New_York" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "days": 7,
+  "timezone": "America/New_York",
+  "total": 4,
+  "daily": [
+    {"day": "2026-12-06", "count": 1},
+    {"day": "2026-12-07", "count": 0},
+    ...
+    {"day": "2026-12-12", "count": 2}
+  ]
+}
+```
+
+| Parameter | Default | Rules |
+|---|---|---|
+| `days` | 30 | 1 to 366; every day is listed, with 0 for days without calculations |
+| `tz` | `UTC` | an IANA time zone name such as `Europe/Paris`; days start at midnight **in that zone** (the page sends the browser's zone) |
+
+An unknown time zone or `days` outside 1-366 gives **422**; without a token, **401**.
+
+| Layer | Change |
+|---|---|
+| Schemas | `DailyStats`, `DailyCount`, `TimeZoneName` (`app/schemas/calculation.py`) |
+| Logic | `daily_query`, `daily_stats` and the pure `fill_days` in `app/operations/stats.py` |
+| Route | `GET /calculations/stats/daily` |
+| Front end | `renderTypeChart` / `renderDailyChart` in `app/templates/my_calculations.html` |
+
+### Rate limiting
+
+Stops password guessing and mass sign-ups (`app/auth/rate_limit.py`):
+
+| What | Limit | Counted per |
+|---|---|---|
+| Failed logins (`POST /login`, `POST /users/login`) | 5 in 5 minutes | IP address + account |
+| Failed logins, all accounts together | 20 in 5 minutes | IP address |
+| Wrong current password (`POST /users/me/password`) | 5 in 5 minutes | user |
+| New accounts (`POST /register`, `POST /users/register`) | 10 per hour | IP address |
+
+Above a limit the route answers **429 Too Many Requests** with a
+`Retry-After` header (seconds) and a message the pages show, for example
+"Too many failed login attempts. Please try again in 5 minutes." While an
+account is blocked, even the right password is refused, which is what makes
+guessing useless.
+
+- **Only failures count**, so someone who types their password correctly is
+  never slowed down, and a successful login clears the account's failures.
+- It is a **sliding window**: each failure stops counting exactly 5 minutes
+  after it happened.
+- The IP address is the direct connection's address. The `X-Forwarded-For`
+  header is ignored on purpose: anyone can write any value into it.
+- The counters are kept **in memory**, which suits this app (one uvicorn
+  process). Several processes or servers would need a shared store such as Redis.
+
+The limits can be changed with environment variables: `LOGIN_MAX_FAILURES`,
+`LOGIN_MAX_FAILURES_PER_IP`, `LOGIN_FAILURE_WINDOW_SECONDS`,
+`REGISTER_MAX_PER_IP` and `REGISTER_WINDOW_SECONDS`.
+
+### Security headers
+
+Every response gets these headers (`app/security_headers.py`):
+
+| Header | Value | Protects against |
+|---|---|---|
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'nonce-…'; style-src 'self' 'nonce-…'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; …` | cross-site scripting (XSS) |
+| `X-Frame-Options` | `DENY` | clickjacking (showing the app inside another site) |
+| `X-Content-Type-Options` | `nosniff` | the browser guessing a file is a script |
+| `Referrer-Policy` | `no-referrer` | leaking our URLs to other sites |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()` | features the app never needs |
+| `Cross-Origin-Opener-Policy` | `same-origin` | other windows getting a handle on ours |
+| `Cache-Control` | `no-store` (login, register and `/users` routes only) | tokens and personal data left in caches |
+| `Strict-Transport-Security` | only when `HSTS=true` (serve over HTTPS first) | downgrade to plain HTTP |
+
+**How the CSP works:** for every request the server makes a new random
+*nonce* and writes it both into the header and into each of the page's own
+`<script nonce="…">` and `<style nonce="…">` tags. The browser runs only
+scripts carrying that nonce. A script injected by an attacker can't know it,
+so it is blocked; a Playwright test proves this by injecting one. The pages
+use no inline `onclick=""` handlers or `style=""` attributes, which the policy
+would also block (a unit test checks every page for them). FastAPI's `/docs`
+and `/redoc` load their code from a CDN, so they get every header except the CSP.
+
 ## Tech stack
 
 | Part | Technology |
@@ -213,12 +336,13 @@ app/
   main.py                  # routes: pages, auth, users, BREAD calculations
   config.py                # settings read from environment variables / .env
   database.py              # engine, sessions, declarative base
-  auth/                    # password hashing and JWT tokens
+  auth/                    # password hashing, JWT tokens, rate limiting
+  security_headers.py      # CSP (with per-request nonce) and other security headers
   models/                  # SQLAlchemy models (User, Calculation + subclasses)
   schemas/                 # Pydantic request/response schemas
   operations/              # database operations for users and calculations
   templates/               # base, calculator, my_calculations, profile, register, login pages
-alembic/                   # migrations (0002 adds Power and Modulus, 0003 adds users.token_version)
+alembic/                   # migrations (0002 Power and Modulus, 0003 users.token_version)
 tests/
   unit/                    # no database needed
   integration/             # run against a real PostgreSQL database
@@ -322,6 +446,55 @@ $env:DB_PORT=5434; $env:API_PORT=8001; docker compose up -d --build
 
 ---
 
+## Database migrations (Alembic)
+
+The database schema is managed only by Alembic migrations in `alembic/versions/`.
+The app never creates tables itself.
+
+| Revision | File | What it changes |
+|---|---|---|
+| `0001` | `0001_create_users_and_calculations_tables.py` | Creates the `users` and `calculations` tables |
+| `0002` | `0002_add_power_and_modulus_types.py` | Allows the `Power` and `Modulus` types; refuses `b = 0` for `Modulus` |
+| `0003` | `0003_add_user_token_version.py` | Adds `users.token_version` (logs out old sessions after a password change) |
+
+**With Docker:** nothing to do. The `migrate` service (and the `api` container
+at startup) runs `alembic upgrade head` automatically. To run it by hand:
+
+```bash
+docker compose run --rm migrate                      # upgrade to the latest revision
+docker compose run --rm migrate alembic current      # show the database's revision
+```
+
+**Without Docker:** activate the virtual environment, make sure `DATABASE_URL`
+points to your database (in `.env` or the environment), then run the commands
+from the project folder:
+
+```bash
+alembic upgrade head        # apply every migration not yet applied (run after each git pull)
+alembic current             # which revision the database is at
+alembic history             # list all migrations
+alembic downgrade -1        # undo the last migration
+alembic downgrade 0001      # go back to a specific revision
+alembic check               # fails if the models have changes with no migration
+```
+
+> Downgrading below `0002` deletes all `Power` and `Modulus` calculations,
+> because the old schema doesn't allow them.
+
+**Upgrading an existing database:** if you ran an earlier version of this
+project, run `alembic upgrade head` once. It applies the newer migrations to
+your existing data; nothing is lost.
+
+**Adding a new migration** after changing a model in `app/models/`:
+
+```bash
+alembic revision --autogenerate -m "describe the change"
+# review the new file in alembic/versions/, then:
+alembic upgrade head
+```
+
+---
+
 ## Using the app
 
 | Page | URL | What it's for |
@@ -375,11 +548,11 @@ All calculation routes need the header `Authorization: Bearer <access_token>`.
 
 | Method | Path | Body | Success |
 |---|---|---|---|
-| POST | `/register` | `{"email", "password", "confirm_password"?, "username"?}` | 201 + token |
-| POST | `/login` | `{"email", "password"}` (email or username) | 200 + token |
+| POST | `/register` | `{"email", "password", "confirm_password"?, "username"?}` | 201 + token; 429 after 10 sign-ups per IP per hour |
+| POST | `/login` | `{"email", "password"}` (email or username) | 200 + token; 429 after 5 failures per account in 5 minutes |
 | GET | `/users/me` | needs token | 200, the logged-in user |
 | PATCH | `/users/me` | `{"username"?, "email"?}` (at least one), needs token | 200, the updated user; 401, 409, 422 |
-| POST | `/users/me/password` | `{"current_password", "new_password", "confirm_password"?}`, needs token | 200 `{"detail": "..."}`; 400 wrong current password, 401, 422 |
+| POST | `/users/me/password` | `{"current_password", "new_password", "confirm_password"?}`, needs token | 200 `{"detail": "..."}`; 400 wrong current password, 401, 422; 429 after 5 wrong current passwords |
 
 The token response looks like:
 
@@ -398,6 +571,7 @@ The token response looks like:
 |---|---|---|---|---|
 | GET | `/calculations` | – | 200, list | 401 |
 | GET | `/calculations/stats` | – | 200, your usage statistics | 401 |
+| GET | `/calculations/stats/daily` | query `days` (1-366, default 30), `tz` (default `UTC`) | 200, your calculations per day | 401, 422 |
 | GET | `/calculations/{id}` | – | 200 | 401, 404, 422 (bad id) |
 | PATCH | `/calculations/{id}` | `{"a"?, "b"?}` (at least one) | 200 | 401, 404, 422 |
 | POST | `/calculations` | `{"a", "b", "type"}` | 201 | 401, 422 |
@@ -501,8 +675,8 @@ separate throwaway PostgreSQL container on port 5544.
 
 | Suite | Highlights |
 |---|---|
-| **Unit** (`tests/unit`) | Pydantic schemas, calculation models and factory, password hashing, JWT tokens (including the token version), `summarize()` for the report, the profile/password schemas, the OpenAPI document (which routes need a token, which errors are documented) |
-| **Integration** (`tests/integration`) | Every route against real PostgreSQL: success cases, 401 without or with a bad/expired token, 404 for other users' calculations, invalid input (422), rows checked directly in the database. For the new features: profile changes saved (409 on a taken name/email), the password hash replaced, old tokens rejected after a password change, re-login only with the new password, stats per user that follow add/edit/delete, huge values, migration `0003` |
+| **Unit** (`tests/unit`) | Pydantic schemas, calculation models and factory, password hashing, JWT tokens (including the token version), `summarize()` for the report, the profile/password schemas, the OpenAPI document (which routes need a token, which errors are documented). Beyond the requirements: `fill_days()` and time zone checks for the charts, the rate limiter with a fake clock (sliding window, reset, pruning), and the security headers and CSP nonce on every page |
+| **Integration** (`tests/integration`) | Every route against real PostgreSQL: success cases, 401 without or with a bad/expired token, 404 for other users' calculations, invalid input (422), rows checked directly in the database. For the new features: profile changes saved (409 on a taken name/email), the password hash replaced, old tokens rejected after a password change, re-login only with the new password, stats per user that follow add/edit/delete, huge values, migration `0003`. Beyond the requirements: per-day counts by time zone and window, and every rate limit (including the block ending when the window passes) |
 | **End-to-end** (`tests/e2e`) | Playwright drives Chromium through the real app |
 
 **Playwright scenarios for My calculations** (`tests/e2e/test_calculations_page.py`):
@@ -537,6 +711,19 @@ separate throwaway PostgreSQL container on port 5544.
 - **Summary panel:** empty state (0 and "—"), existing calculations, values
   update after Add, Edit and Delete, other users' calculations are not counted,
   hidden when logged out.
+
+**Playwright scenarios beyond the requirements**
+(`tests/e2e/test_charts_and_security_pages.py`):
+
+- **Charts:** empty charts, bars and tooltips for existing calculations, charts
+  updating after Add and Delete, switching between 7, 30 and 90 days, days
+  counted in the browser's time zone; negative: an unknown time zone falls
+  back to UTC, a server error is shown, hidden when logged out.
+- **Rate limiting:** the login page shows "Too many failed login attempts"
+  after 5 wrong passwords (even the right one is then refused), other accounts
+  are not affected, and the Profile page blocks after 5 wrong current passwords.
+- **Content-Security-Policy:** every page works with no CSP errors, a script
+  injected into the page is blocked, and the app can't be shown in a frame.
 
 ---
 
@@ -612,3 +799,5 @@ docker rm -f bread-api bread-db && docker network rm bread-net
 | My calculations says "You need to be logged in" | Log in again; tokens expire after 30 minutes by default |
 | Browser tests fail with "Executable doesn't exist" | Run `playwright install chromium` |
 | `alembic check` fails in CI | A model changed without a migration: create one with `alembic revision --autogenerate -m "..."` |
+| Login or sign-up answers 429 "Too many ..." | The rate limit is working: wait for the time in the message, or restart the app to clear the counters (they are kept in memory) |
+| A page you added does nothing in the browser | The CSP blocks scripts without the nonce: write `<script nonce="{{ request.state.csp_nonce }}">` and don't use `onclick=""` or `style=""` |

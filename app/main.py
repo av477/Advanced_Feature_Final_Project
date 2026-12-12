@@ -24,9 +24,10 @@ Final project additions (all need a login):
 """
 
 from pathlib import Path
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -34,6 +35,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
+from app.auth import rate_limit
 from app.auth.tokens import create_access_token, get_current_user
 from app.calculations.types import CalculationError
 from app.config import get_settings
@@ -46,7 +48,7 @@ from app.operations.calculations import (
     list_calculations,
     update_calculation,
 )
-from app.operations.stats import calculation_stats
+from app.operations.stats import calculation_stats, daily_stats
 from app.operations.users import (
     DuplicateUserError,
     WrongPasswordError,
@@ -65,18 +67,22 @@ from app.schemas import (
     CalculationResult,
     CalculationStats,
     CalculationUpdate,
+    DailyStats,
     LoginRequest,
     Message,
     PasswordChange,
     ProfileUpdate,
     RegisterRequest,
+    TimeZoneName,
     Token,
     UserCalculations,
     UserCreate,
     UserLogin,
     UserRead,
 )
+from app.schemas.calculation import DAILY_STATS_MAX_DAYS
 from app.schemas.errors import error_responses
+from app.security_headers import add_security_headers
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
@@ -84,6 +90,9 @@ templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 # The tables are created and changed by Alembic migrations
 # ("alembic upgrade head"), not by the app itself.
 app = FastAPI(title="Calculation Model", version="4.0.0")
+
+# Content-Security-Policy and other security headers on every response.
+app.middleware("http")(add_security_headers)
 
 # The register and login forms answer bad input with 400 Bad Request; the
 # other API routes keep FastAPI's usual 422.
@@ -208,6 +217,31 @@ def read_calculation_stats(
     return calculation_stats(db, current_user.id)
 
 
+@app.get(
+    "/calculations/stats/daily",
+    response_model=DailyStats,
+    responses=error_responses(401),
+)
+def read_daily_stats(
+    days: Annotated[
+        int, Query(ge=1, le=DAILY_STATS_MAX_DAYS, description="How many days, ending today")
+    ] = 30,
+    tz: Annotated[
+        TimeZoneName,
+        Query(min_length=1, max_length=64, description='IANA time zone, e.g. "America/New_York"'),
+    ] = "UTC",
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Report/History chart data: the logged-in user's calculations per day.
+
+    One entry for each of the last ``days`` days (today included), oldest
+    first, with 0 for days without calculations. Days are counted in time zone
+    ``tz``; an unknown zone or ``days`` outside 1-366 gives 422.
+    """
+    return daily_stats(db, current_user.id, days, tz)
+
+
 def find_own_calculation(calculation_id: UUID, user: User, db: Session) -> Calculation:
     """The calculation if it exists AND belongs to ``user``, otherwise 404."""
     calculation = get_calculation(db, calculation_id)
@@ -287,15 +321,17 @@ def invalid_credentials(detail: str) -> HTTPException:
     "/register",
     response_model=Token,
     status_code=status.HTTP_201_CREATED,
-    responses={**BAD_REQUEST_DOC, **error_responses(409)},
+    responses={**BAD_REQUEST_DOC, **error_responses(409, 429)},
 )
-def register(form: RegisterRequest, db: Session = Depends(get_db)):
+def register(form: RegisterRequest, request: Request, db: Session = Depends(get_db)):
     """Create an account from an email and password and log it in straight away.
 
     Bad input (invalid email, weak password, passwords that don't match) gives
     400, an email or username that is already registered gives 409, and
     success gives 201 with a JWT. The password is stored only as a bcrypt hash.
+    Too many new accounts from one address give 429.
     """
+    rate_limit.check_and_record_registration(request)
     user_in = UserCreate(
         username=form.username or username_from_email(db, form.email),
         email=form.email,
@@ -308,12 +344,23 @@ def register(form: RegisterRequest, db: Session = Depends(get_db)):
     return issue_token(user)
 
 
-@app.post("/login", response_model=Token, responses={**BAD_REQUEST_DOC, **error_responses(401)})
-def login(form: LoginRequest, db: Session = Depends(get_db)):
-    """Valid email (or username) and password: 200 with a JWT. Otherwise 401."""
+@app.post(
+    "/login",
+    response_model=Token,
+    responses={**BAD_REQUEST_DOC, **error_responses(401, 429)},
+)
+def login(form: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    """Valid email (or username) and password: 200 with a JWT. Otherwise 401.
+
+    After 5 failed attempts for one account (or 20 for one IP address) within
+    5 minutes, every attempt gets 429 until the window has passed.
+    """
+    rate_limit.check_login_allowed(request, form.email)
     user = authenticate_user(db, form.email, form.password)
     if user is None:
+        rate_limit.record_login_failure(request, form.email)
         raise invalid_credentials("Invalid email or password")
+    rate_limit.record_login_success(request, form.email)
     return issue_token(user)
 
 
@@ -324,27 +371,31 @@ def login(form: LoginRequest, db: Session = Depends(get_db)):
     "/users/register",
     response_model=UserRead,
     status_code=status.HTTP_201_CREATED,
-    responses=error_responses(409),
+    responses=error_responses(409, 429),
 )
-def register_user(user_in: UserCreate, db: Session = Depends(get_db)):
+def register_user(user_in: UserCreate, request: Request, db: Session = Depends(get_db)):
     """Create an account. The password is stored only as a bcrypt hash."""
+    rate_limit.check_and_record_registration(request)
     try:
         return create_user(db, user_in)
     except DuplicateUserError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
-@app.post("/users/login", response_model=Token, responses=error_responses(401))
-def login_user(credentials: UserLogin, db: Session = Depends(get_db)):
+@app.post("/users/login", response_model=Token, responses=error_responses(401, 429))
+def login_user(credentials: UserLogin, request: Request, db: Session = Depends(get_db)):
     """Check the password against the stored hash and return a bearer token.
 
     ``username`` may be the username or the email. The same 401 is returned
     for an unknown user and a wrong password, so the answer doesn't reveal
     which accounts exist.
     """
+    rate_limit.check_login_allowed(request, credentials.username)
     user = authenticate_user(db, credentials.username, credentials.password)
     if user is None:
+        rate_limit.record_login_failure(request, credentials.username)
         raise invalid_credentials("Invalid username or password")
+    rate_limit.record_login_success(request, credentials.username)
     return issue_token(user)
 
 
@@ -379,7 +430,7 @@ def update_current_user(
 @app.post(
     "/users/me/password",
     response_model=Message,
-    responses=error_responses(400, 401),
+    responses=error_responses(400, 401, 429),
 )
 def change_current_user_password(
     form: PasswordChange,
@@ -390,11 +441,14 @@ def change_current_user_password(
 
     The new password is stored as a bcrypt hash. Afterwards EVERY existing
     login token, including the one used for this request, is rejected with
-    401, so the user must log in again with the new password.
+    401, so the user must log in again with the new password. After 5 wrong
+    current passwords within 5 minutes, the route answers 429 for a while.
     """
+    rate_limit.check_password_change_allowed(current_user.id)
     try:
         change_password(db, current_user, form.current_password, form.new_password)
     except WrongPasswordError as exc:
+        rate_limit.record_password_change_failure(current_user.id)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return Message(detail="Password changed. Please log in again with your new password.")
 

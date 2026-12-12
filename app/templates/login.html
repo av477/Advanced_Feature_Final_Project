@@ -21,7 +21,7 @@
 {% endblock %}
 
 {% block script %}
-<script>
+<script nonce="{{ request.state.csp_nonce }}">
     const form = document.getElementById("login-form");
     const email = document.getElementById("email");
     const password = document.getElementById("password");

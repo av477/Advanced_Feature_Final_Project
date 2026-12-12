@@ -3,7 +3,7 @@
 {% block title %}Profile{% endblock %}
 
 {% block content %}
-    <style>
+    <style nonce="{{ request.state.csp_nonce }}">
         section { margin-top: 24px; }
         h2 { margin: 0 0 4px; font-size: 1.1rem; }
         dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 8px 0 0; }
@@ -68,7 +68,7 @@
 {% endblock %}
 
 {% block script %}
-<script>
+<script nonce="{{ request.state.csp_nonce }}">
     // Same rules as the server (app/schemas/user.py).
     const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,50}$/;
     const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

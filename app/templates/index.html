@@ -30,7 +30,7 @@
 {% endblock %}
 
 {% block script %}
-<script>
+<script nonce="{{ request.state.csp_nonce }}">
     const form = document.getElementById("calc-form");
     const output = document.getElementById("result");
     const button = document.getElementById("calculate");

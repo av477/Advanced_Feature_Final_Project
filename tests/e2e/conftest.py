@@ -34,10 +34,14 @@ def server_url():
     reset_and_migrate(engine)
     port = _free_port()
     url = f"http://127.0.0.1:{port}"
+    # Every browser test connects from 127.0.0.1, so the per-IP limits (sign-ups
+    # and failed logins across all accounts) are raised for the whole run. The
+    # per-account limit keeps its real value, which the rate-limit test checks.
+    env = {**os.environ, "REGISTER_MAX_PER_IP": "100000", "LOGIN_MAX_FAILURES_PER_IP": "100000"}
     process = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=PROJECT_ROOT,
-        env=os.environ.copy(),
+        env=env,
     )
     try:
         deadline = time.monotonic() + 30
