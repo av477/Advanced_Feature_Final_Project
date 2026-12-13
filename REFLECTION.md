@@ -49,11 +49,3 @@ to Docker Hub from `main`. One Trivy failure on a fixed glibc CVE taught me
 that a cached `apt-get upgrade` layer can silently keep old packages; a daily
 cache-bust argument fixed it. The container runs as a non-root user and
 secrets live in GitHub Actions secrets.
-
-## Results and next steps
-
-**597 unit and integration tests** and **140 Playwright tests** pass with
-99 % coverage (up from 348 and 69 in Assignment 14). Next I would add a
-"forgot password" flow, custom chart date ranges, Redis-backed rate limits,
-paging for Browse, and an HttpOnly cookie instead of `localStorage` for the
-token.
